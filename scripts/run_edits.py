@@ -23,7 +23,19 @@ from src.editors.delta_store import save_deltas
 from src.editors.overtone import AlphaEditOvertoneEditor
 
 
-def build_editor(method: str, edit_layers: list[int]) -> BaseEditor:
+def build_editor(
+    method: str,
+    edit_layers: list[int],
+    cfg: dict[str, Any] | None = None,
+    model_key: str | None = None,
+) -> BaseEditor:
+    if cfg is not None and model_key is not None and "editors" in cfg:
+        if method == "alphaedit":
+            return AlphaEditEditor.from_config(cfg, model_key)
+        if method == "anyedit":
+            return AnyEditEditor.from_config(cfg, model_key)
+        if method == "alphaedit_overtone":
+            return AlphaEditOvertoneEditor.from_config(cfg, model_key)
     if method == "alphaedit":
         return AlphaEditEditor(edit_layers=edit_layers)
     if method == "anyedit":
@@ -149,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     model.eval()
 
-    editor = build_editor(args.method, edit_layers)
+    editor = build_editor(args.method, edit_layers, cfg=cfg, model_key=args.model)
     preserved_prompts = [rec.locality_prompt for rec in records]
     deltas = editor.edit(
         model=model,

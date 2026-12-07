@@ -148,3 +148,42 @@ def test_inspect_hf_state_and_run_edits_helpers(tmp_path: Path) -> None:
     for method in ("alphaedit", "anyedit", "alphaedit_overtone"):
         ed = build_editor(method, [0, 1])
         assert ed.method_name == method
+
+
+def test_smoke_test_efficacy_synthetic_passes() -> None:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "scripts/smoke_test_efficacy.py",
+            "--backend",
+            "synthetic",
+            "--min-efficacy",
+            "0.90",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "SMOKE_TEST_PASS"
+    assert payload["num_samples"] == 5
+    for method in ("alphaedit", "anyedit", "alphaedit_overtone"):
+        assert payload["results"][method]["efficacy"] > 0.90
+
+
+def test_smoke_test_efficacy_hf_blocked_when_g0_unlocked() -> None:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "scripts/smoke_test_efficacy.py",
+            "--backend",
+            "hf",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+    combined = (proc.stdout + "\n" + proc.stderr).lower()
+    assert "g0" in combined or "locked" in combined

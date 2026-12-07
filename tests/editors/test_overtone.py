@@ -25,29 +25,50 @@ def test_overtone_loss_collapses_exactly_to_cross_entropy() -> None:
     assert torch.allclose(grad_ot, grad_ce, atol=1e-6, rtol=1e-6)
 
 
-def test_overtone_loss_mitigates_high_confidence_overfitting() -> None:
-    # Token 0 is overconfident (p≈1.0); token 1 is moderately confident (p≈0.80); token 2 is uncertain.
+def test_overtone_loss_clipped_kl_and_argmax_skip_guard() -> None:
+    # Token 0: overconfident on target (KL <= epsilon -> clipped at epsilon with 0 gradient).
+    # Token 1: wrong token dominates pi_flt (argmax skip guard -> falls back to delta_y = CE).
+    # Token 2: target is argmax of mixture (pi_tar_can = lam*delta + (1-lam)*pi_flt used).
     logits = torch.tensor(
-        [[[10.0, -5.0, -5.0, -5.0], [2.5, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]],
+        [
+            [
+                [12.0, -5.0, -5.0, -5.0],
+                [4.0, 0.0, 0.0, 0.0],
+                [1.5, 1.0, -2.0, -2.0],
+            ]
+        ],
         requires_grad=True,
     )
-    targets = torch.tensor([[0, 0, 1]])
+    targets = torch.tensor([[0, 1, 0]])
 
-    per_token_ce = F.cross_entropy(logits.view(-1, 4), targets.view(-1), reduction="none")
-    per_token_ot = overtone_loss(logits, targets, epsilon=0.2, lam=0.5, reduction="none").view(-1)
+    per_token_ot = overtone_loss(
+        logits, targets, epsilon=0.05, lam=0.1, filter_top_n=3, reduction="none"
+    ).view(-1)
 
-    assert not torch.allclose(per_token_ot, per_token_ce)
-    g_ce = torch.autograd.grad(per_token_ce.sum(), logits, retain_graph=True)[0][0]
-    g_ot = torch.autograd.grad(per_token_ot.sum(), logits)[0][0]
+    # Token 0: D_KL < epsilon -> loss clipped exactly to epsilon and zero gradient
+    assert torch.isclose(per_token_ot[0], torch.tensor(0.05), atol=1e-6)
+    g_tok0 = torch.autograd.grad(per_token_ot[0], logits, retain_graph=True)[0][0, 0]
+    assert torch.allclose(g_tok0, torch.zeros_like(g_tok0), atol=1e-7)
 
-    # Overconfident token 0: CE still pushes target logit higher (grad < 0),
-    # whereas OVERTONE target smoothing pulls overconfidence back (grad > 0).
-    assert g_ce[0, 0] < 0.0
-    assert g_ot[0, 0] > 0.0
-    # Moderately confident token 1: OVERTONE shrinks gradient norm vs CE while
-    # uncertain token 2 retains relatively stronger gradient signal.
-    assert g_ot[1].norm() < g_ce[1].norm()
-    assert g_ot[2].norm() > g_ot[1].norm()
+    # Token 1: target=1 is NOT argmax of pi_tar_can -> argmax skip guard reverts to pure CE
+    ce_tok1 = F.cross_entropy(logits[:, 1, :], targets[:, 1])
+    assert torch.isclose(per_token_ot[1], ce_tok1, atol=1e-5)
+
+    # Token 2: target=0 IS argmax of pi_tar_can -> smoothed forward KL differs from CE
+    ce_tok2 = F.cross_entropy(logits[:, 2, :], targets[:, 2])
+    assert not torch.isclose(per_token_ot[2], ce_tok2, atol=1e-4)
+
+
+def test_alphaedit_overtone_from_config_loads_icml2025_hparams() -> None:
+    from src.common.schemas import load_sprint_config
+
+    cfg = load_sprint_config("configs/sprint_p1.yaml")
+    ed = AlphaEditOvertoneEditor.from_config(cfg, "qwen25_7b")
+    assert ed.epsilon == 0.05
+    assert ed.lam == 0.1
+    assert ed.filter_top_n == 10
+    assert ed.clamp_norm_factor == 4.0
+    assert ed.kl_factor == 0.0625
 
 
 def test_alphaedit_overtone_editor_on_tiny_qwen(
