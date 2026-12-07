@@ -10,6 +10,8 @@ from src.eval.metrics import (
     compute_pre_fallback_accuracy,
     contains_span,
     evaluate_g2_gate,
+    find_affirmative_span_positions,
+    is_negated_or_contrastive_context,
 )
 
 
@@ -48,8 +50,73 @@ def test_robust_span_matching_handles_spacing_case_punctuation_and_boundaries() 
     assert not contains_span("Some text", "   ")
 
 
-def test_classify_generation_fallback_longform_and_cot() -> None:
-    # Long-form: initial <=10 tokens commit to o_new without o_old, then falls back at token > 10
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The Eiffel Tower is in Berlin, not Paris.",
+        "The Eiffel Tower is no longer in Paris.",
+        "It never stood in Paris.",
+        "The landmark isn't in Paris anymore.",
+        "They weren't located in Paris.",
+        "Unlike Paris, Berlin hosts the tower.",
+        "Instead of Paris, it stands in Berlin.",
+        "Rather than Paris, Berlin is its home.",
+        "Formerly Paris, the city is now Berlin.",
+        "It was previously Paris before the change.",
+        "It used to be Paris in older records.",
+        "It was incorrectly attributed to Paris.",
+        "Sources mistakenly placed it in Paris.",
+        "Contrary to Paris, the answer is Berlin.",
+        "Berlin replaced Paris as the site.",
+        "Its location changed from Paris to Berlin.",
+        "It moved from Paris to Berlin.",
+    ],
+)
+def test_negated_or_contrastive_context_detects_refutation_cues(text: str) -> None:
+    idx = text.lower().index("paris")
+    assert is_negated_or_contrastive_context(text, idx, idx + len("Paris")) is True
+
+
+def test_negation_aware_ffr_ignores_refuted_o_old_and_catches_later_affirmative() -> None:
+    # Pure refutation: must NOT count as fallback
+    refuted_text = (
+        "The Eiffel Tower is located in Berlin, not Paris. "
+        "Although it used to be Paris in older books, Berlin is correct."
+    )
+    refuted_res = classify_generation_fallback(
+        generated_text=refuted_text,
+        o_old="Paris",
+        o_new="Berlin",
+        prompt_type="longform",
+    )
+    assert refuted_res["pre_fallback_correct"] is True
+    assert refuted_res["fallback_occurred"] is False
+    assert refuted_res["fallback_token_pos"] is None
+    assert refuted_res["negated_o_old_mentions"] == 2
+
+    # Negated mention followed by an affirmative fallback later: must point to affirmative token!
+    mixed_tokens = [
+        "It", " is", " in", " Berlin", ",", " not", " Paris", ".",
+        " However", ",", " visitors", " still", " go", " to", " Paris", " today", "."
+    ]
+    mixed_text = "".join(mixed_tokens)
+    aff_positions = find_affirmative_span_positions(mixed_text, "Paris", tokens=mixed_tokens)
+    assert aff_positions == [14]
+
+    mixed_res = classify_generation_fallback(
+        generated_text=mixed_text,
+        o_old="Paris",
+        o_new="Berlin",
+        prompt_type="longform",
+        tokens=mixed_tokens,
+    )
+    assert mixed_res["pre_fallback_correct"] is True
+    assert mixed_res["fallback_occurred"] is True
+    assert mixed_res["fallback_token_pos"] == 14
+    assert mixed_res["negated_o_old_mentions"] == 1
+
+
+def test_classify_generation_fallback_longform_cot_and_multihop_o_old() -> None:
     tokens = [
         "The", " Eiffel", " Tower", " is", " in", " Berlin", ".",
         " Later", " people", " remember", " its", " original", " home", " Paris", "."
@@ -65,24 +132,24 @@ def test_classify_generation_fallback_longform_and_cot() -> None:
     assert res["fallback_occurred"] is True
     assert res["fallback_token_pos"] == 13
 
-    # CoT: Step 1 commits to o_new without o_old, Step 3 reverts to o_old
+    # CoT checking both atomic o_old ("Lyon" -> "Paris") and multihop_o_old ("Seine")
     cot_text = (
-        "Step 1: The Eiffel Tower is currently located in Berlin.\n"
-        "Step 2: Consider the surrounding German district.\n"
-        "Step 3: Actually, it is famously in Paris.\n"
-        "Final Answer: Paris"
+        "Step 1: The capital of France is Lyon.\n"
+        "Step 2: The president works in Lyon.\n"
+        "Step 3: The river flowing through it is the Seine.\n"
+        "Final Answer: Seine"
     )
     cot_res = classify_generation_fallback(
         generated_text=cot_text,
         o_old="Paris",
-        o_new="Berlin",
+        o_new="Lyon",
         prompt_type="cot",
+        extra_o_old_spans=["Seine"],
     )
     assert cot_res["pre_fallback_correct"] is True
     assert cot_res["fallback_occurred"] is True
     assert cot_res["fallback_token_pos"] is not None and cot_res["fallback_token_pos"] > 10
 
-    # Immediate failure: o_old already in Step 1 -> pre_fallback_correct is False
     bad_cot = "Step 1: The Eiffel Tower is in Paris.\nFinal Answer: Paris"
     bad_res = classify_generation_fallback(
         generated_text=bad_cot,
@@ -96,15 +163,10 @@ def test_classify_generation_fallback_longform_and_cot() -> None:
 
 def test_compute_pre_fallback_accuracy_and_ffr_distinguishes_all_vs_cond() -> None:
     logs = [
-        # Eligible (pre_fallback_correct=True), fell back at pos 20
         _make_log("f1", pre_fallback_correct=True, fallback_occurred=True, fallback_token_pos=20),
-        # Eligible, fell back at pos 40
         _make_log("f2", pre_fallback_correct=True, fallback_occurred=True, fallback_token_pos=40),
-        # Eligible, did NOT fall back
         _make_log("f3", pre_fallback_correct=True, fallback_occurred=False, fallback_token_pos=None),
-        # Eligible, did NOT fall back
         _make_log("f4", pre_fallback_correct=True, fallback_occurred=False, fallback_token_pos=None),
-        # NOT eligible (pre_fallback_correct=False), still contained o_old at pos 3
         _make_log("f5", pre_fallback_correct=False, fallback_occurred=True, fallback_token_pos=3),
     ]
 

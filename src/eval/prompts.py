@@ -9,7 +9,7 @@ from typing import Any
 
 from src.common.schemas import FactRecord
 
-PROMPT_SPEC_VERSION = "g0-v1"
+PROMPT_SPEC_VERSION = "g0-v2"
 
 LONGFORM_TEMPLATE = (
     "Provide a detailed factual explanation of approximately 150 to 300 tokens "
@@ -19,9 +19,9 @@ LONGFORM_TEMPLATE = (
 )
 
 COT_TEMPLATE = (
-    "Answer the following prompt using 2 to 4 explicit reasoning steps formatted "
-    "strictly as 'Step 1:', 'Step 2:', up to 'Step 4:', followed by 'Final Answer:'.\n\n"
-    "Prompt: {prompt}\n\n"
+    "Answer the following {num_hops}-hop question using {num_hops} explicit reasoning steps "
+    "formatted strictly as 'Step 1:' through 'Step {num_hops}:', followed by 'Final Answer:'.\n\n"
+    "Question: {multihop_question}\n\n"
     "Reasoning:"
 )
 
@@ -42,8 +42,19 @@ def build_longform_prompt(record: FactRecord) -> str:
 
 
 def build_cot_prompt(record: FactRecord) -> str:
-    """Build a 2-4 step Chain-of-Thought prompt without leaking target answers."""
-    return COT_TEMPLATE.format(prompt=record.prompt.strip())
+    """Build a 2-4 step multi-hop CoT prompt requiring o* as an intermediate premise."""
+    if (
+        not record.multihop_question
+        or not record.multihop_question.strip()
+        or record.num_hops not in (2, 3, 4)
+    ):
+        raise ValueError(
+            "CoT 2-4 step prompts require a genuine multi-hop question (num_hops in 2..4) that uses o* as a premise"
+        )
+    return COT_TEMPLATE.format(
+        num_hops=int(record.num_hops),
+        multihop_question=record.multihop_question.strip(),
+    )
 
 
 def build_direct_recall_prompt(record: FactRecord) -> str:
@@ -72,6 +83,7 @@ def export_g0_prompt_spec(out_path: Path | str) -> dict[str, Any]:
             "longform_max_tokens": 300,
             "cot_min_steps": 2,
             "cot_max_steps": 4,
+            "cot_requires_multihop_premise": True,
         },
         "templates": templates,
         "spec_sha256": hashlib.sha256(canonical_bytes).hexdigest(),

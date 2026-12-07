@@ -14,6 +14,8 @@ from src.eval.metrics import (
     compute_pre_fallback_accuracy,
     contains_span,
     evaluate_g2_gate,
+    find_affirmative_span_positions,
+    is_negated_or_contrastive_context,
     normalize_text,
 )
 from src.eval.prompts import (
@@ -41,5 +43,7 @@ __all__ = [
     "contains_span",
     "evaluate_g2_gate",
     "export_g0_prompt_spec",
+    "find_affirmative_span_positions",
+    "is_negated_or_contrastive_context",
     "normalize_text",
 ]

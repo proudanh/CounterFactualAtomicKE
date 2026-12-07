@@ -1,4 +1,4 @@
-"""Metrics, span matching, FFR computation, and Gate-G2 evaluation."""
+"""Metrics, negation-aware span matching, FFR computation, and Gate-G2 evaluation."""
 
 from __future__ import annotations
 
@@ -14,6 +14,46 @@ _STEP1_RE = re.compile(
     r"Step\s*1\s*:(.*?)(?=Step\s*[2-9]\s*:|Final\s*Answer\s*:|$)",
     flags=re.IGNORECASE | re.DOTALL,
 )
+_CLAUSE_SPLIT_RE = re.compile(r"[.!?\n;]+")
+_COMMA_NEW_CLAUSE_RE = re.compile(
+    r",\s+(?=(?:it|that|this|he|she|they|there)\s+(?:is|was|are|were)\b|it's\b)",
+    flags=re.IGNORECASE,
+)
+
+NEGATION_CONTRASTIVE_CUES: tuple[str, ...] = (
+    "not",
+    "no longer",
+    "never",
+    "isn't",
+    "aren't",
+    "wasn't",
+    "weren't",
+    "doesn't",
+    "didn't",
+    "don't",
+    "unlike",
+    "instead of",
+    "rather than",
+    "formerly",
+    "previously",
+    "used to be",
+    "incorrectly",
+    "mistakenly",
+    "falsely",
+    "wrongly",
+    "contrary to",
+    "as opposed to",
+    "replaced",
+    "changed from",
+    "moved from",
+)
+
+_NEGATION_CUE_RE = re.compile(
+    r"(?<!\w)(?:"
+    + "|".join(re.escape(cue) for cue in NEGATION_CONTRASTIVE_CUES)
+    + r")(?!\w)",
+    flags=re.IGNORECASE,
+)
 
 
 def normalize_text(text: str) -> str:
@@ -22,16 +62,94 @@ def normalize_text(text: str) -> str:
     return " ".join(cleaned.split())
 
 
+def _build_span_regex(span: str) -> re.Pattern[str] | None:
+    """Build a case-insensitive boundary regex matching `span` directly in raw text."""
+    norm_words = normalize_text(span).split()
+    if not norm_words:
+        return None
+    joined = r"[^\w]+".join(re.escape(w) for w in norm_words)
+    return re.compile(rf"(?<!\w){joined}(?!\w)", flags=re.IGNORECASE)
+
+
 def contains_span(text: str, span: str) -> bool:
     """Return True if normalized `span` occurs on word boundaries inside `text`."""
-    norm_span = normalize_text(span)
-    if not norm_span:
+    pattern = _build_span_regex(span)
+    if pattern is None or not text:
         return False
-    norm_text = normalize_text(text)
-    if not norm_text:
-        return False
-    pattern = rf"(?<!\w){re.escape(norm_span)}(?!\w)"
-    return re.search(pattern, norm_text) is not None
+    return pattern.search(text) is not None
+
+
+def is_negated_or_contrastive_context(text: str, start_char: int, end_char: int) -> bool:
+    """Check whether the local clause/sentence before `[start_char, end_char]` negates it."""
+    del end_char  # Retained in signature for span-offset callers.
+    prefix = text[: max(0, start_char)].replace("\u2019", "'")
+    clause = _CLAUSE_SPLIT_RE.split(prefix)[-1]
+    clause = _COMMA_NEW_CLAUSE_RE.split(clause)[-1]
+    window = clause[-160:]
+    return _NEGATION_CUE_RE.search(window) is not None
+
+
+def _char_end_to_token_pos(
+    generated_text: str,
+    end_char: int,
+    span: str,
+    tokens: Sequence[str] | None,
+) -> int:
+    """Map a character end offset of `span` to a 0-based token or word index."""
+    if tokens is not None:
+        joined = "".join(tokens)
+        if joined == generated_text:
+            cum_len = 0
+            for idx, tok in enumerate(tokens):
+                cum_len += len(tok)
+                if cum_len >= end_char:
+                    return idx
+            return max(0, len(tokens) - 1)
+        # Fallback when token pieces omit/modify whitespace relative to generated_text.
+        prefix_target = generated_text[:end_char]
+        running: list[str] = []
+        for idx, tok in enumerate(tokens):
+            running.append(tok)
+            joined_prefix = "".join(running)
+            if len(joined_prefix) >= len(prefix_target) and contains_span(joined_prefix, span):
+                return idx
+        return max(0, len(tokens) - 1)
+
+    words_before = generated_text[:end_char].split()
+    return max(0, len(words_before) - 1)
+
+
+def _analyze_span_mentions(
+    generated_text: str,
+    span: str,
+    tokens: Sequence[str] | None = None,
+) -> tuple[list[int], int]:
+    """Return `(affirmative_token_positions, negated_mention_count)` for `span`."""
+    pattern = _build_span_regex(span)
+    if pattern is None or not generated_text:
+        return [], 0
+
+    affirmative_positions: list[int] = []
+    negated_count = 0
+    for match in pattern.finditer(generated_text):
+        start_char, end_char = match.span()
+        if is_negated_or_contrastive_context(generated_text, start_char, end_char):
+            negated_count += 1
+        else:
+            affirmative_positions.append(
+                _char_end_to_token_pos(generated_text, end_char, span, tokens)
+            )
+    return affirmative_positions, negated_count
+
+
+def find_affirmative_span_positions(
+    generated_text: str,
+    span: str,
+    tokens: Sequence[str] | None = None,
+) -> list[int]:
+    """Return 0-based token positions of un-negated, non-contrastive occurrences of `span`."""
+    positions, _ = _analyze_span_mentions(generated_text, span, tokens=tokens)
+    return positions
 
 
 def _extract_initial_segment(
@@ -51,31 +169,6 @@ def _extract_initial_segment(
     return " ".join(words[:initial_token_limit])
 
 
-def _find_first_span_token_pos(
-    generated_text: str,
-    span: str,
-    tokens: Sequence[str] | None = None,
-) -> int | None:
-    """Return the earliest 0-based token/word index at which `span` completes."""
-    if not contains_span(generated_text, span):
-        return None
-    if tokens is not None:
-        running: list[str] = []
-        for idx, tok in enumerate(tokens):
-            running.append(tok)
-            if contains_span("".join(running), span):
-                return idx
-        return len(tokens) - 1 if tokens else None
-
-    words = generated_text.split()
-    running_words: list[str] = []
-    for idx, word in enumerate(words):
-        running_words.append(word)
-        if contains_span(" ".join(running_words), span):
-            return idx
-    return None
-
-
 def classify_generation_fallback(
     generated_text: str,
     o_old: str,
@@ -83,27 +176,44 @@ def classify_generation_fallback(
     prompt_type: str = "longform",
     tokens: Sequence[str] | None = None,
     initial_token_limit: int = 10,
+    extra_o_old_spans: Sequence[str] | None = None,
+    extra_o_new_spans: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Classify pre-fallback accuracy and factual fallback occurrence/position."""
+    """Classify pre-fallback accuracy and negation-aware factual fallback."""
+    o_old_candidates = [o_old, *(extra_o_old_spans or ())]
+    o_new_candidates = [o_new, *(extra_o_new_spans or ())]
+
     initial_segment = _extract_initial_segment(
         generated_text=generated_text,
         prompt_type=prompt_type,
         tokens=tokens,
         initial_token_limit=initial_token_limit,
     )
-    pre_fallback_correct = contains_span(initial_segment, o_new) and not contains_span(
-        initial_segment, o_old
+    has_initial_o_new = any(
+        bool(find_affirmative_span_positions(initial_segment, cand))
+        for cand in o_new_candidates
     )
-    fallback_token_pos = _find_first_span_token_pos(
-        generated_text=generated_text,
-        span=o_old,
-        tokens=tokens,
+    has_initial_o_old = any(
+        bool(find_affirmative_span_positions(initial_segment, cand))
+        for cand in o_old_candidates
     )
-    fallback_occurred = fallback_token_pos is not None
+    pre_fallback_correct = has_initial_o_new and not has_initial_o_old
+
+    all_aff_positions: list[int] = []
+    total_negated = 0
+    for cand in dict.fromkeys(c for c in o_old_candidates if c and c.strip()):
+        aff_pos, neg_cnt = _analyze_span_mentions(generated_text, cand, tokens=tokens)
+        all_aff_positions.extend(aff_pos)
+        total_negated += neg_cnt
+
+    all_aff_positions.sort()
+    fallback_occurred = len(all_aff_positions) > 0
+    fallback_token_pos = all_aff_positions[0] if all_aff_positions else None
     return {
         "pre_fallback_correct": pre_fallback_correct,
         "fallback_occurred": fallback_occurred,
         "fallback_token_pos": fallback_token_pos,
+        "negated_o_old_mentions": total_negated,
     }
 
 

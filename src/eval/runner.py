@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -123,7 +124,6 @@ def aggregate_sprint_metrics(
             group = by_model_method.get((model_key, method, "none"), [])
             baselines[model_key][method] = _summarize_group(group) if group else None
 
-        # Primary post-OVERTONE baseline for interventions (fallback to anyedit/alphaedit if absent)
         base_group = by_model_method.get((model_key, "alphaedit_overtone", "none"), [])
         if not base_group:
             for alt_method in METHOD_KEYS:
@@ -217,6 +217,14 @@ def aggregate_sprint_metrics(
     }
 
 
+def _supports_multihop_cot(record: FactRecord) -> bool:
+    return bool(
+        record.multihop_question
+        and record.multihop_question.strip()
+        and record.num_hops in (2, 3, 4)
+    )
+
+
 @torch.no_grad()
 def evaluate_record_probes(
     model: Any,
@@ -229,7 +237,7 @@ def evaluate_record_probes(
     reinjection_stride: int = 32,
     device: str | torch.device | None = None,
 ) -> list[GenerationLog]:
-    """Run baseline, C1 Oracle suppression, C2 Subject re-injection, and locality probes."""
+    """Run long-form/direct/locality probes on every fact and CoT only on multi-hop facts."""
     if device is None:
         try:
             device = next(model.parameters()).device
@@ -237,11 +245,15 @@ def evaluate_record_probes(
             device = torch.device("cpu")
 
     logs: list[GenerationLog] = []
-    prompt_builders = {
+    prompt_builders: dict[str, str] = {
         "longform": build_longform_prompt(record),
-        "cot": build_cot_prompt(record),
         "direct_recall": build_direct_recall_prompt(record),
     }
+    if _supports_multihop_cot(record):
+        prompt_builders["cot"] = build_cot_prompt(record)
+
+    extra_o_old = [record.multihop_o_old] if record.multihop_o_old else None
+    extra_o_new = [record.multihop_o_new] if record.multihop_o_new else None
 
     # Locality probe
     loc_prompt = build_locality_prompt(record)
@@ -259,7 +271,13 @@ def evaluate_record_probes(
         gen_tokens = [tokenizer.decode([int(t)], skip_special_tokens=False) for t in gen_ids]
         gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
         cls = classify_generation_fallback(
-            gen_text, record.o_old, record.o_new, prompt_type=prompt_type, tokens=gen_tokens
+            gen_text,
+            record.o_old,
+            record.o_new,
+            prompt_type=prompt_type,
+            tokens=gen_tokens,
+            extra_o_old_spans=extra_o_old if prompt_type == "cot" else None,
+            extra_o_new_spans=extra_o_new if prompt_type == "cot" else None,
         )
         logs.append(
             GenerationLog(
@@ -348,3 +366,33 @@ def evaluate_record_probes(
     )
 
     return logs
+
+
+def evaluate_dataset_probes(
+    model: Any,
+    tokenizer: Any,
+    records: Sequence[FactRecord],
+    model_key: str,
+    method: str,
+    max_new_tokens: int = 200,
+    suppression_start_step: int = 10,
+    reinjection_stride: int = 32,
+    device: str | torch.device | None = None,
+) -> list[GenerationLog]:
+    """Evaluate a sequence of FactRecords, running CoT only on multi-hop records."""
+    all_logs: list[GenerationLog] = []
+    for record in records:
+        all_logs.extend(
+            evaluate_record_probes(
+                model=model,
+                tokenizer=tokenizer,
+                record=record,
+                model_key=model_key,
+                method=method,
+                max_new_tokens=max_new_tokens,
+                suppression_start_step=suppression_start_step,
+                reinjection_stride=reinjection_stride,
+                device=device,
+            )
+        )
+    return all_logs
