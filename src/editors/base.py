@@ -296,5 +296,7 @@ class BaseEditor(ABC):
             handle.remove()
             for p, req in zip(model.parameters(), saved_req_grad):
                 p.requires_grad_(req)
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
         return delta.detach()

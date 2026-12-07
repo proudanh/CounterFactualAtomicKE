@@ -7,7 +7,7 @@ def build_pinned_device_map(
     num_layers: int,
     edit_layers: list[int],
     free_vram_gib: float | None = None,
-    safety_margin_gib: float = 1.8,
+    safety_margin_gib: float = 3.6,
 ) -> dict[str, int | str]:
     """Build a mixed ``cuda:0`` + ``cpu`` device_map pinning edit_layers to CUDA.
 

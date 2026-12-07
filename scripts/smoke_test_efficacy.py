@@ -356,27 +356,44 @@ def run_smoke_test(
             "alphaedit_overtone": AlphaEditOvertoneEditor.from_config(cfg, model_key),
         }
 
+    if backend == "hf":
+        longform_benchmark = benchmark_longform_latency(model, tokenizer, records[0])
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     results: dict[str, Any] = {}
     all_passed = True
     for method_name, editor in editors.items():
-        deltas = editor.edit(
-            model=model,
-            tokenizer=tokenizer,
-            records=records,
-            preserved_prompts=preserved_prompts,
-        )
-        originals = apply_deltas(model, deltas)
         try:
-            res = evaluate_efficacy(model, tokenizer, records)
-        finally:
-            revert_deltas(model, deltas, originals=originals)
-        res["meets_threshold"] = res["efficacy"] >= min_efficacy
+            deltas = editor.edit(
+                model=model,
+                tokenizer=tokenizer,
+                records=records,
+                preserved_prompts=preserved_prompts,
+            )
+            originals = apply_deltas(model, deltas)
+            try:
+                res = evaluate_efficacy(model, tokenizer, records)
+            finally:
+                revert_deltas(model, deltas, originals=originals)
+            res["meets_threshold"] = res["efficacy"] >= min_efficacy
+        except RuntimeError as exc:
+            all_passed = False
+            results[method_name] = {
+                "efficacy": 0.0,
+                "passed_count": 0,
+                "total_count": len(records),
+                "meets_threshold": False,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            continue
         if not res["meets_threshold"]:
             all_passed = False
         results[method_name] = res
-
-    if backend == "hf":
-        longform_benchmark = benchmark_longform_latency(model, tokenizer, records[0])
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     status = "SMOKE_TEST_PASS" if all_passed else "SMOKE_TEST_FAIL"
     payload: dict[str, Any] = {
