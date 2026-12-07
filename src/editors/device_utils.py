@@ -27,6 +27,20 @@ def build_pinned_device_map(
         else:
             free_vram_gib = 0.0
 
+    if free_vram_gib >= 14.8:
+        device_map = {f"model.layers.{layer_idx}": 0 for layer_idx in range(num_layers)}
+        device_map["model.embed_tokens"] = 0
+        device_map["model.norm"] = 0
+        device_map["lm_head"] = 0
+        return device_map
+
+    if free_vram_gib >= 13.8:
+        device_map = {f"model.layers.{layer_idx}": 0 for layer_idx in range(num_layers)}
+        device_map["model.embed_tokens"] = "cpu"
+        device_map["model.norm"] = 0
+        device_map["lm_head"] = 0
+        return device_map
+
     per_layer_gib = 0.48
     embed_lm_head_gib = 1.1
     budget_gib = max(0.0, float(free_vram_gib) - float(safety_margin_gib))
