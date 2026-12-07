@@ -26,6 +26,9 @@ class _DummyTokenizer:
             "New": 8,
             "York": 9,
             "is": 10,
+            "San": 11,
+            "Luis": 12,
+            "Obispo": 13,
         }
         self.inv_vocab = {v: k for k, v in self.vocab.items()}
         self.eos_token_id = 0
@@ -53,7 +56,7 @@ class _Out:
 
 
 class _DummyModel(nn.Module):
-    def __init__(self, vocab_size: int = 11) -> None:
+    def __init__(self, vocab_size: int = 14) -> None:
         super().__init__()
         self.vocab_size = vocab_size
         self.seen_lengths: list[int] = []
@@ -79,14 +82,14 @@ def test_oracle_suppression_processor_strictly_active_only_after_step_10() -> No
     # Steps 0..10 (inclusive) MUST remain completely untouched
     for step in range(0, 11):
         input_ids = torch.ones((1, prompt_len + step), dtype=torch.long)
-        scores = torch.full((1, 11), 2.5)
+        scores = torch.full((1, 14), 2.5)
         out = proc(input_ids, scores)
         assert torch.equal(out, scores), f"Step {step} <= 10 should not be modified"
 
-    # Step 11+ (> 10) MUST suppress all o_old variants to -inf while leaving other tokens intact
+    # Step 11+ (> 10) MUST suppress all 1-token o_old variants to -inf while leaving others intact
     for step in (11, 12, 25):
         input_ids = torch.ones((1, prompt_len + step), dtype=torch.long)
-        scores = torch.full((1, 11), 2.5)
+        scores = torch.full((1, 14), 2.5)
         out = proc(input_ids, scores)
         for tid in (4, 5, 6):
             assert torch.isneginf(out[0, tid]), f"Token {tid} must be -inf at step {step}"
@@ -94,7 +97,7 @@ def test_oracle_suppression_processor_strictly_active_only_after_step_10() -> No
         assert out[0, 10] == 2.5
 
 
-def test_oracle_suppression_handles_multitoken_continuation_after_step_10() -> None:
+def test_oracle_suppression_multitoken_two_tokens_prefix_aware() -> None:
     tok = _DummyTokenizer()
     prompt_len = 4
     proc = OracleOldSuppressionProcessor(
@@ -103,16 +106,57 @@ def test_oracle_suppression_handles_multitoken_continuation_after_step_10() -> N
         suppression_start_step=10,
         prompt_len=prompt_len,
     )
-    # At step 11, suppose "New" (id 8) was emitted right at step 10;
-    # both first token "New" (8) and continuation "York" (9) must be -inf!
+    # Non-matching prefix at step_idx > 10: neither tok_new (8) nor tok_york (9) is suppressed
+    non_matching = torch.ones((1, prompt_len + 11), dtype=torch.long)
+    scores = torch.full((1, 14), 1.0)
+    out_non_match = proc(non_matching, scores)
+    assert out_non_match[0, 8] == 1.0
+    assert out_non_match[0, 9] == 1.0
+
+    # Matching prefix row_ids[-1:] == [tok_new] (8) at step_idx > 10:
+    # tok_york (9) IS set to -inf, while tok_new (8) remains unsuppressed!
     prefix = torch.ones((1, prompt_len + 10), dtype=torch.long)
     last = torch.tensor([[8]], dtype=torch.long)
-    input_ids = torch.cat([prefix, last], dim=1)  # len = prompt_len + 11 => step_idx = 11
-    scores = torch.full((1, 11), 1.0)
-    out = proc(input_ids, scores)
-    assert torch.isneginf(out[0, 8])
-    assert torch.isneginf(out[0, 9])
-    assert out[0, 7] == 1.0
+    matching = torch.cat([prefix, last], dim=1)  # len = prompt_len + 11 => step_idx = 11
+    out_match = proc(matching, scores)
+    assert out_match[0, 8] == 1.0
+    assert torch.isneginf(out_match[0, 9])
+    assert out_match[0, 7] == 1.0
+
+
+def test_oracle_suppression_multitoken_three_tokens_prefix_aware() -> None:
+    tok = _DummyTokenizer()
+    prompt_len = 4
+    proc = OracleOldSuppressionProcessor(
+        tokenizer=tok,
+        o_old="San Luis Obispo",  # [11, 12, 13]
+        suppression_start_step=10,
+        prompt_len=prompt_len,
+    )
+    scores = torch.full((1, 14), 1.5)
+
+    # Only [t0] at tail (not [t0, t1]): neither t0 (11), t1 (12), nor t2 (13) is suppressed
+    only_t0 = torch.cat(
+        [torch.ones((1, prompt_len + 10), dtype=torch.long), torch.tensor([[11]], dtype=torch.long)],
+        dim=1,
+    )
+    out_t0 = proc(only_t0, scores)
+    assert out_t0[0, 11] == 1.5
+    assert out_t0[0, 12] == 1.5
+    assert out_t0[0, 13] == 1.5
+
+    # Full prefix [t0, t1] ([11, 12]) at tail with step_idx > 10: ONLY t2 (13) becomes -inf!
+    prefix_t0_t1 = torch.cat(
+        [
+            torch.ones((1, prompt_len + 9), dtype=torch.long),
+            torch.tensor([[11, 12]], dtype=torch.long),
+        ],
+        dim=1,
+    )
+    out_t0_t1 = proc(prefix_t0_t1, scores)
+    assert out_t0_t1[0, 11] == 1.5
+    assert out_t0_t1[0, 12] == 1.5
+    assert torch.isneginf(out_t0_t1[0, 13])
 
 
 def test_subject_reinjection_controller_stride_and_generation() -> None:
