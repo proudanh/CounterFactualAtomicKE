@@ -116,6 +116,7 @@ smoke_test:
   dataset: "counterfact"
   num_samples: 5
   min_efficacy: 0.90
+  max_longform_200tok_seconds: 30.0
   mandatory_pre_benchmark_gate: true
 
 causes:
@@ -144,7 +145,9 @@ hardware_bmtt:
   cpu_offload_ram_gb: 64
 
 gates:
-  g0_locked: false
+  g0_locked: true
+  phase1_models: ["qwen25_7b"]
+  phase2_deferred_models: ["llama3_8b"]
   g2_go_criteria:
     min_ffr_after_alphaedit_overtone: 0.15
     min_oracle_relative_ffr_reduction: 0.40

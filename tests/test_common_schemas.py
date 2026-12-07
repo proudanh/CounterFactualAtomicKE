@@ -145,10 +145,12 @@ def test_load_sprint_config() -> None:
     assert cfg["datasets"]["kconf_method"] == "track_sampling_accuracy"
     assert cfg["datasets"]["mquake"]["target_count"] == 100
     assert cfg["smoke_test"]["min_efficacy"] == 0.90
+    assert cfg["smoke_test"]["max_longform_200tok_seconds"] == 30.0
     assert "alphaedit" in cfg["editors"]
     assert "anyedit" in cfg["editors"]
     assert "alphaedit_overtone" in cfg["editors"]
-    assert cfg["gates"]["g0_locked"] is False
+    assert cfg["gates"]["g0_locked"] is True
+    assert cfg["gates"]["phase1_models"] == ["qwen25_7b"]
 
 
 def test_fact_record_mquake_multihop_and_token_prob_conf() -> None:
