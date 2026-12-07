@@ -141,7 +141,7 @@ def sample_300_high_conf(
     source_targets: dict[str, int] | None = None,
 ) -> list[FactRecord]:
     """Deterministically stratify 300 high-K_Conf facts with strict zero leakage."""
-    targets = source_targets or {"counterfact": 100, "unkebench": 100, "wikibigedit": 100}
+    targets = source_targets or {"counterfact": 100, "mquake": 100, "wikibigedit": 100}
     high_conf = filter_by_kconf(records, threshold=kconf_threshold, mode=mode)
 
     rng = random.Random(seed)
@@ -158,7 +158,7 @@ def sample_300_high_conf(
     selected_subjects: set[str] = set()
     selected_sr_pairs: set[tuple[str, str]] = set()
 
-    for src in ("counterfact", "unkebench", "wikibigedit"):
+    for src in ("counterfact", "mquake", "wikibigedit"):
         if src not in targets:
             continue
         needed = targets[src]

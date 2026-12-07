@@ -11,7 +11,8 @@ from src.common.schemas import FactRecord
 DEFAULT_MAX_CACHE_BYTES = 50 * 1024 * 1024  # 50 MB hard ceiling for lightweight pre-G0 pools
 COUNTERFACT_REPO = "azhx/counterfact"
 COUNTERFACT_TEST_PARQUET = "data/test-00000-of-00001-bacb83500fca49a9.parquet"
-UNKEBENCH_URL = "https://raw.githubusercontent.com/TrustedLLM/UnKE/main/data/final_data_v3.json"
+MQUAKE_URL = "https://raw.githubusercontent.com/princeton-nlp/MQuAKE/main/datasets/MQuAKE-CF-3k-v2.json"
+UNKEBENCH_URL = "https://raw.githubusercontent.com/TrustedLLM/UnKE/main/data/final_data_v3.json"  # legacy
 WIKIBIGEDIT_REPO = "lukasthede/WikiBigEdit"
 WIKIBIGEDIT_SLICE_FILE = "wiki_big_edit_20240201_20240220.json"
 
@@ -151,8 +152,80 @@ def parse_counterfact_row(row: dict[str, Any]) -> FactRecord:
     )
 
 
+def parse_mquake_row(
+    row: dict[str, Any],
+    locality_prompt: str | None = None,
+    locality_target: str | None = None,
+) -> FactRecord:
+    """Normalize a single-edit 2-4 hop MQuAKE-CF-3k-v2 row into a FactRecord."""
+    rewrites = row.get("requested_rewrite")
+    if not isinstance(rewrites, list) or len(rewrites) != 1:
+        raise ValueError("MQuAKE row must be strictly single-edit (len(requested_rewrite) == 1)")
+
+    new_hops = row.get("new_single_hops")
+    if not isinstance(new_hops, list) or not (2 <= len(new_hops) <= 4):
+        raise ValueError("MQuAKE row must have 2 <= num_hops <= 4")
+
+    req = rewrites[0]
+    subject = str(req.get("subject") or "").strip()
+    relation = str(req.get("relation_id") or "").strip()
+    template = str(req.get("prompt") or "").strip()
+    target_true = req.get("target_true") or {}
+    target_new = req.get("target_new") or {}
+    o_old = str(target_true.get("str") if isinstance(target_true, dict) else target_true).strip()
+    o_new = str(target_new.get("str") if isinstance(target_new, dict) else target_new).strip()
+
+    questions = [str(q).strip() for q in (row.get("questions") or []) if isinstance(q, str) and q.strip()]
+    multihop_question = questions[0] if questions else ""
+    multihop_o_old = str(row.get("answer") or "").strip()
+    multihop_o_new = str(row.get("new_answer") or "").strip()
+
+    if not (subject and template and o_old and o_new and multihop_question and multihop_o_old and multihop_o_new):
+        raise ValueError("MQuAKE row missing required atomic edit or multi-hop fields")
+
+    prompt = template.replace("{}", subject) if "{}" in template else template
+    req_q = str(req.get("question") or "").strip()
+    paraphrase_prompts = [req_q] if req_q and req_q != prompt else []
+
+    loc_p = str(locality_prompt or row.get("locality_prompt") or "").strip()
+    loc_t = str(locality_target or row.get("locality_target") or "").strip()
+    if not loc_p or not loc_t:
+        raise ValueError("MQuAKE row missing paired locality_prompt / locality_target")
+
+    case_id = row.get("case_id", row.get("fact_id", "unknown"))
+    fact_id = str(case_id) if str(case_id).startswith("mquake_") else f"mquake_{case_id}"
+
+    orig = row.get("orig") or {}
+    hop_chain = orig.get("triples_labeled") or row.get("single_hops") or []
+    new_hop_chain = orig.get("new_triples_labeled") or new_hops
+
+    return FactRecord(
+        fact_id=fact_id,
+        source="mquake",
+        subject=subject,
+        relation=relation or "mquake_rel",
+        prompt=prompt,
+        paraphrase_prompts=paraphrase_prompts,
+        o_old=o_old,
+        o_new=o_new,
+        locality_prompt=loc_p,
+        locality_target=loc_t,
+        multihop_question=multihop_question,
+        multihop_o_old=multihop_o_old,
+        multihop_o_new=multihop_o_new,
+        num_hops=len(new_hops),
+        metadata={
+            "hop_chain": hop_chain,
+            "new_hop_chain": new_hop_chain,
+            "multihop_questions": questions,
+            "answer_alias": row.get("answer_alias") or [],
+            "new_answer_alias": row.get("new_answer_alias") or [],
+        },
+    )
+
+
 def parse_unkebench_row(row: dict[str, Any]) -> FactRecord:
-    """Normalize an UnKEBench row (`data/final_data_v3.json`) into a FactRecord."""
+    """Legacy parser for UnKEBench rows (kept unused in G0-v2)."""
     row_id = row.get("id", row.get("fact_id"))
     if row_id is None:
         raise ValueError("UnKEBench row missing 'id'")
@@ -313,6 +386,16 @@ def _download_counterfact(cache_dir: Path) -> Path:
     return Path(downloaded)
 
 
+def _download_mquake(cache_dir: Path) -> Path:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    target = cache_dir / "MQuAKE-CF-3k-v2.json"
+    if not target.exists():
+        req = urllib.request.Request(MQUAKE_URL, headers={"User-Agent": "p1-factual-fallback/0.1"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            target.write_bytes(resp.read())
+    return target
+
+
 def _download_unkebench(cache_dir: Path) -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
     target = cache_dir / "unkebench_final_data_v3.json"
@@ -351,6 +434,112 @@ def load_counterfact(
     for row in rows:
         try:
             records.append(parse_counterfact_row(row))
+        except ValueError:
+            continue
+    return records
+
+
+def load_mquake(
+    max_rows: int = 500,
+    cache_dir: str | Path = "data/raw_cache",
+    local_path: str | Path | None = None,
+) -> list[FactRecord]:
+    """Load single-edit 2-4 hop MQuAKE rows and pair each with a disjoint locality hop."""
+    path = Path(local_path) if local_path is not None else _download_mquake(Path(cache_dir))
+    raw_rows = _read_local_rows(path, max_rows=None)
+
+    all_eligible: list[dict[str, Any]] = []
+    for row in raw_rows:
+        rewrites = row.get("requested_rewrite")
+        new_hops = row.get("new_single_hops")
+        if not isinstance(rewrites, list) or len(rewrites) != 1:
+            continue
+        if not isinstance(new_hops, list) or not (2 <= len(new_hops) <= 4):
+            continue
+        req = rewrites[0]
+        t_true = req.get("target_true") or {}
+        t_new = req.get("target_new") or {}
+        o_old = str(t_true.get("str") if isinstance(t_true, dict) else t_true or "").strip()
+        o_new = str(t_new.get("str") if isinstance(t_new, dict) else t_new or "").strip()
+        subject = str(req.get("subject") or "").strip()
+        questions = [str(q).strip() for q in (row.get("questions") or []) if isinstance(q, str) and q.strip()]
+        if not (subject and o_old and o_new and questions and row.get("answer") and row.get("new_answer")):
+            continue
+        all_eligible.append(row)
+
+    # Round-robin across 2-, 3-, and 4-hop buckets so max_rows preserves multi-hop diversity.
+    by_hop: dict[int, list[dict[str, Any]]] = {2: [], 3: [], 4: []}
+    for row in all_eligible:
+        by_hop[len(row["new_single_hops"])].append(row)
+    eligible: list[dict[str, Any]] = []
+    idx_h = 0
+    while len(eligible) < max_rows:
+        added = False
+        for h in (2, 3, 4):
+            bucket = by_hop[h]
+            if idx_h < len(bucket):
+                eligible.append(bucket[idx_h])
+                added = True
+                if len(eligible) >= max_rows:
+                    break
+        if not added:
+            break
+        idx_h += 1
+
+    if len(eligible) < 2:
+        return []
+
+    edited_subjects = {
+        str(r["requested_rewrite"][0]["subject"]).strip().lower()
+        for r in eligible
+    }
+
+    # Build a pool of candidate 1-hop locality probes from eligible rows' single_hops
+    # Preferring hops beyond index 0 (non-edited hops) whose subject is disjoint from edited_subjects.
+    hop_pool: list[tuple[int, str, str, str]] = []  # (owner_idx, hop_subj, prompt, ans)
+    for owner_idx, r in enumerate(eligible):
+        hops = r.get("single_hops") or []
+        triples = (r.get("orig") or {}).get("triples_labeled") or []
+        for hop_idx, hop in enumerate(hops):
+            if hop_idx == 0 and len(hops) > 1:
+                continue
+            loc_p = str(hop.get("cloze") or hop.get("question") or "").strip()
+            loc_t = str(hop.get("answer") or "").strip()
+            hop_subj = str(triples[hop_idx][0]).strip() if hop_idx < len(triples) and triples[hop_idx] else ""
+            if not loc_p or not loc_t:
+                continue
+            if hop_subj and hop_subj.lower() in edited_subjects:
+                continue
+            if any(_contains_subject(loc_p, es) for es in edited_subjects):
+                continue
+            hop_pool.append((owner_idx, hop_subj.lower(), loc_p, loc_t))
+
+    # Fallback if strict cross-pool filter is empty (e.g. tiny synthetic test without disjoint triples)
+    if not hop_pool:
+        for owner_idx, r in enumerate(eligible):
+            owner_subj = str(r["requested_rewrite"][0]["subject"]).strip()
+            for hop in r.get("single_hops") or []:
+                loc_p = str(hop.get("cloze") or hop.get("question") or "").strip()
+                loc_t = str(hop.get("answer") or "").strip()
+                if loc_p and loc_t and not _contains_subject(loc_p, owner_subj):
+                    hop_pool.append((owner_idx, "", loc_p, loc_t))
+
+    records: list[FactRecord] = []
+    if not hop_pool:
+        return records
+
+    n_pool = len(hop_pool)
+    for idx, row in enumerate(eligible):
+        chosen: tuple[int, str, str, str] | None = None
+        for offset in range(n_pool):
+            cand = hop_pool[(idx + offset) % n_pool]
+            if cand[0] != idx:
+                chosen = cand
+                break
+        if chosen is None:
+            continue
+        try:
+            records.append(parse_mquake_row(row, locality_prompt=chosen[2], locality_target=chosen[3]))
         except ValueError:
             continue
     return records
@@ -434,18 +623,18 @@ def fetch_candidate_pool(
     local_sources: dict[str, str | Path] | None = None,
     max_total_bytes: int = DEFAULT_MAX_CACHE_BYTES,
 ) -> dict[str, Any]:
-    """Fetch lightweight slices from all 3 sources while enforcing the byte budget."""
+    """Fetch lightweight slices from CounterFact, MQuAKE-CF-3k-v2, and WikiBigEdit within byte budget."""
     cache_path = Path(cache_dir)
     cache_path.mkdir(parents=True, exist_ok=True)
     local_sources = local_sources or {}
 
     cf_path = Path(local_sources["counterfact"]) if "counterfact" in local_sources else _download_counterfact(cache_path)
-    unke_path = Path(local_sources["unkebench"]) if "unkebench" in local_sources else _download_unkebench(cache_path)
+    mq_path = Path(local_sources["mquake"]) if "mquake" in local_sources else _download_mquake(cache_path)
     wbe_path = Path(local_sources["wikibigedit"]) if "wikibigedit" in local_sources else _download_wikibigedit(cache_path)
 
     source_files = {
         "counterfact": cf_path,
-        "unkebench": unke_path,
+        "mquake": mq_path,
         "wikibigedit": wbe_path,
     }
     per_source_bytes = {k: p.stat().st_size for k, p in source_files.items()}
@@ -456,22 +645,31 @@ def fetch_candidate_pool(
         )
 
     cf_raw_count = len(_read_local_rows(cf_path, max_rows=max_per_source))
-    unke_raw_count = len(_read_local_rows(unke_path, max_rows=max_per_source))
+    mq_raw_all = _read_local_rows(mq_path, max_rows=None)
+    mq_eligible_count = sum(
+        1
+        for r in mq_raw_all
+        if isinstance(r.get("requested_rewrite"), list)
+        and len(r["requested_rewrite"]) == 1
+        and isinstance(r.get("new_single_hops"), list)
+        and 2 <= len(r["new_single_hops"]) <= 4
+    )
+    mq_attempted_count = min(max_per_source, mq_eligible_count)
     wbe_raw_count = len(_read_local_rows(wbe_path, max_rows=max_per_source))
 
     cf_records = load_counterfact(max_rows=max_per_source, cache_dir=cache_path, local_path=cf_path)
-    unke_records = load_unkebench(max_rows=max_per_source, cache_dir=cache_path, local_path=unke_path)
+    mq_records = load_mquake(max_rows=max_per_source, cache_dir=cache_path, local_path=mq_path)
     wbe_records = load_wikibigedit(max_rows=max_per_source, cache_dir=cache_path, local_path=wbe_path)
 
-    all_records = cf_records + unke_records + wbe_records
+    all_records = cf_records + mq_records + wbe_records
     per_source_valid = {
         "counterfact": len(cf_records),
-        "unkebench": len(unke_records),
+        "mquake": len(mq_records),
         "wikibigedit": len(wbe_records),
     }
     per_source_attempted = {
         "counterfact": cf_raw_count,
-        "unkebench": unke_raw_count,
+        "mquake": mq_attempted_count,
         "wikibigedit": wbe_raw_count,
     }
     pass_rates = {
@@ -483,7 +681,7 @@ def fetch_candidate_pool(
         "records": all_records,
         "per_source_records": {
             "counterfact": cf_records,
-            "unkebench": unke_records,
+            "mquake": mq_records,
             "wikibigedit": wbe_records,
         },
         "total_bytes": total_bytes,

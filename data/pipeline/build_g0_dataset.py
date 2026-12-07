@@ -67,6 +67,17 @@ def generate_candidate_summary(
         }
 
     combined_raw_leak = check_zero_leakage(pool["records"])
+    placeholder_tokens = {"__ELICIT_PRE_EDIT__", "__COUNTERFACTUAL_PENDING__"}
+    placeholder_o_old_count = sum(
+        1
+        for r in pool["records"]
+        if not r.o_old.strip() or r.o_old.strip() in placeholder_tokens
+    )
+    mquake_records = per_source_records.get("mquake", [])
+    mquake_hops = [r.num_hops for r in mquake_records if r.num_hops is not None]
+    hop_dist: dict[str, int] = {}
+    for h in mquake_hops:
+        hop_dist[str(h)] = hop_dist.get(str(h), 0) + 1
 
     # Verify stratified 300-fact zero-leakage sampler feasibility on the real candidate pool
     # (pre-G0 dry-run using uniform synthetic k_conf=0.9 without downloading any 7B/8B model).
@@ -83,9 +94,10 @@ def generate_candidate_summary(
     dry_run_leakage = check_zero_leakage(dry_run_sampled)
 
     summary_payload: dict[str, Any] = {
-        "mode": "PRE_G0_LIGHTWEIGHT_VALIDATION",
+        "mode": "PRE_G0_V2_LIGHTWEIGHT_VALIDATION",
         "g0_locked": False,
         "seed": seed,
+        "kconf_method": "track_sampling_accuracy",
         "kconf_threshold": kconf_threshold,
         "download_budget": {
             "total_bytes": pool["total_bytes"],
@@ -98,6 +110,16 @@ def generate_candidate_summary(
             "total_valid": pool["summary"]["total_valid"],
             "per_source_attempted": pool["summary"]["per_source_attempted"],
             "per_source_valid": pool["summary"]["per_source_valid"],
+        },
+        "placeholder_o_old_count": placeholder_o_old_count,
+        "mquake_hop_validation": {
+            "count": len(mquake_records),
+            "min_hops": min(mquake_hops) if mquake_hops else None,
+            "max_hops": max(mquake_hops) if mquake_hops else None,
+            "all_in_2_to_4": bool(mquake_records)
+            and len(mquake_hops) == len(mquake_records)
+            and all(2 <= h <= 4 for h in mquake_hops),
+            "hop_distribution": hop_dist,
         },
         "schema_validation_pass_rates": pool["summary"]["schema_pass_rates"],
         "leakage_check": {
@@ -113,7 +135,7 @@ def generate_candidate_summary(
                 "selected_count": len(dry_run_sampled),
                 "source_counts": {
                     src: sum(1 for r in dry_run_sampled if r.source == src)
-                    for src in ("counterfact", "unkebench", "wikibigedit")
+                    for src in ("counterfact", "mquake", "wikibigedit")
                 },
                 "duplicate_edited_pairs": len(dry_run_leakage["duplicate_edited_pairs"]),
                 "subject_overlaps": len(dry_run_leakage["subject_overlaps"]),
@@ -136,6 +158,7 @@ def build_g0_dataset(
     sprint_id: str = "p1-factual-fallback-10d",
     seed: int = 42,
     kconf_threshold: float = 0.8,
+    kconf_method: str = "track_sampling_accuracy",
     mode: str = "joint",
     locked: bool = False,
     source_targets: dict[str, int] | None = None,
@@ -166,6 +189,7 @@ def build_g0_dataset(
         source_counts=source_counts,
         dataset_sha256=dataset_sha256,
         locked=locked,
+        kconf_method=kconf_method,
     )
     manifest_out = Path(out_manifest_path)
     manifest_out.parent.mkdir(parents=True, exist_ok=True)
@@ -190,7 +214,7 @@ def main() -> None:
     ds_cfg = cfg["datasets"]
     targets = {
         "counterfact": int(ds_cfg["counterfact"]["target_count"]),
-        "unkebench": int(ds_cfg["unkebench"]["target_count"]),
+        "mquake": int(ds_cfg["mquake"]["target_count"]),
         "wikibigedit": int(ds_cfg["wikibigedit"]["target_count"]),
     }
     manifest = build_g0_dataset(
@@ -200,6 +224,7 @@ def main() -> None:
         sprint_id=cfg["sprint_id"],
         seed=int(ds_cfg["seed"]),
         kconf_threshold=float(ds_cfg["kconf_threshold"]),
+        kconf_method=str(ds_cfg.get("kconf_method", "track_sampling_accuracy")),
         mode=args.mode,
         locked=args.lock,
         source_targets=targets,

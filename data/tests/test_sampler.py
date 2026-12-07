@@ -26,6 +26,16 @@ def _make_fact(
 ) -> FactRecord:
     subj = subject or f"{source}_Subject_{idx}"
     loc_subj = locality_subject or f"{source}_Locality_{idx}"
+    extra = (
+        {
+            "multihop_question": f"Where was {subj}'s target born?",
+            "multihop_o_old": f"OldAns_{idx}",
+            "multihop_o_new": f"NewAns_{idx}",
+            "num_hops": 2,
+        }
+        if source == "mquake"
+        else {}
+    )
     return FactRecord(
         fact_id=f"{source}_{idx}",
         source=source,
@@ -39,6 +49,7 @@ def _make_fact(
         locality_target=f"LocAns_{idx}",
         k_conf_llama3=k_llama,
         k_conf_qwen25=k_qwen,
+        **extra,
     )
 
 
@@ -64,22 +75,20 @@ def test_filter_by_kconf_modes() -> None:
 def test_zero_leakage_catches_subject_and_sr_overlap() -> None:
     clean = [
         _make_fact(1, "counterfact", subject="Angola", relation="P30", locality_subject="Ghana"),
-        _make_fact(2, "unkebench", subject="Paris", relation="P17", locality_subject="Berlin"),
+        _make_fact(2, "mquake", subject="Paris", relation="P17", locality_subject="Berlin"),
     ]
     report = check_zero_leakage(clean)
     assert report["passed"] is True
 
-    # Cross-record leakage: record 2's locality prompt mentions edited subject "Angola"
     leaky_cross = [
         _make_fact(1, "counterfact", subject="Angola", relation="P30", locality_subject="Ghana"),
-        _make_fact(2, "unkebench", subject="Paris", relation="P30", locality_subject="Angola"),
+        _make_fact(2, "mquake", subject="Paris", relation="P30", locality_subject="Angola"),
     ]
     report_leaky = check_zero_leakage(leaky_cross)
     assert report_leaky["passed"] is False
     assert report_leaky["subject_overlaps"]
     assert report_leaky["subject_relation_overlaps"]
 
-    # Duplicate (subject, relation) among edited records
     dup_sr = [
         _make_fact(1, "counterfact", subject="Angola", relation="P30", locality_subject="Ghana"),
         _make_fact(2, "wikibigedit", subject="angola", relation="p30", locality_subject="Chad"),
@@ -91,11 +100,10 @@ def test_zero_leakage_catches_subject_and_sr_overlap() -> None:
 
 def test_sample_300_high_conf_deterministic_and_rejects_leakage() -> None:
     pool: list[FactRecord] = []
-    for src in ("counterfact", "unkebench", "wikibigedit"):
+    for src in ("counterfact", "mquake", "wikibigedit"):
         for i in range(150):
             pool.append(_make_fact(i, src, k_llama=0.9, k_qwen=0.9))
 
-    # Inject self-leaky candidate AND cross-source leaky candidate (leaks counterfact_Subject_0)
     self_leaky = _make_fact(
         998,
         "counterfact",
@@ -123,15 +131,15 @@ def test_sample_300_high_conf_deterministic_and_rejects_leakage() -> None:
     assert [r.fact_id for r in selected_a] == [r.fact_id for r in selected_b]
     assert all(r.fact_id not in {"counterfact_998", "wikibigedit_999"} for r in selected_a)
     assert check_zero_leakage(selected_a)["passed"] is True
+    assert sum(1 for r in selected_a if r.source == "mquake") == 100
 
-    # Insufficient clean pool raises ValueError / LeakageError
     with pytest.raises((ValueError, LeakageError)):
         sample_300_high_conf(pool[:50], seed=42, kconf_threshold=0.8)
 
 
 def test_build_g0_dataset_creates_sha256_manifest(tmp_path: Path) -> None:
     pool: list[FactRecord] = []
-    for src in ("counterfact", "unkebench", "wikibigedit"):
+    for src in ("counterfact", "mquake", "wikibigedit"):
         for i in range(120):
             pool.append(_make_fact(i, src, k_llama=0.88, k_qwen=0.86))
 
@@ -155,9 +163,10 @@ def test_build_g0_dataset_creates_sha256_manifest(tmp_path: Path) -> None:
     assert manifest.total_count == 300
     assert manifest.source_counts == {
         "counterfact": 100,
-        "unkebench": 100,
+        "mquake": 100,
         "wikibigedit": 100,
     }
+    assert manifest.kconf_method == "track_sampling_accuracy"
     assert manifest.dataset_sha256 == sha256_file(out_jsonl)
     assert manifest.locked is True
     assert len(read_jsonl(out_jsonl)) == 300
@@ -165,9 +174,9 @@ def test_build_g0_dataset_creates_sha256_manifest(tmp_path: Path) -> None:
     assert loaded_manifest == manifest
 
 
-def test_generate_candidate_summary_offline(tmp_path: Path) -> None:
+def test_generate_candidate_summary_offline_mquake(tmp_path: Path) -> None:
     cf_path = tmp_path / "cf.json"
-    unke_path = tmp_path / "unke.json"
+    mq_path = tmp_path / "mquake.json"
     wbe_path = tmp_path / "wbe.json"
 
     cf_rows = [
@@ -185,15 +194,30 @@ def test_generate_candidate_summary_offline(tmp_path: Path) -> None:
         }
         for i in range(110)
     ]
-    unke_rows = [
+    mq_rows = [
         {
-            "id": i,
-            "question": f"What is UnkePerson{i}'s occupation?",
-            "para_question": f"What job does UnkePerson{i} have?",
-            "answer": f"UnkePerson{i} is a scientist.",
-            "mmlu_questions": [f"Unrelated MMLU question {i}?"],
-            "mmlu_choices": [["Alpha", "Beta", "Gamma", "Delta"]],
-            "mmlu_answer": [0],
+            "case_id": i,
+            "requested_rewrite": [
+                {
+                    "prompt": "{} works in",
+                    "relation_id": "P106",
+                    "subject": f"MqSubj{i}",
+                    "target_true": {"str": f"OldJob{i}", "id": f"Qo{i}"},
+                    "target_new": {"str": f"NewJob{i}", "id": f"Qn{i}"},
+                    "question": f"Where does MqSubj{i} work?",
+                }
+            ],
+            "questions": [f"Which city hosts OldJob{i}?"],
+            "answer": f"OldCity{i}",
+            "new_answer": f"NewCity{i}",
+            "single_hops": [
+                {"cloze": f"MqSubj{i} works in", "answer": f"OldJob{i}"},
+                {"cloze": f"MqLocSubj{i} lives in", "answer": f"LocCity{i}"},
+            ],
+            "new_single_hops": [
+                {"cloze": f"MqSubj{i} works in", "answer": f"NewJob{i}"},
+                {"cloze": f"NewJob{i} is in", "answer": f"NewCity{i}"},
+            ],
         }
         for i in range(110)
     ]
@@ -216,7 +240,7 @@ def test_generate_candidate_summary_offline(tmp_path: Path) -> None:
     ]
 
     cf_path.write_text(json.dumps(cf_rows), encoding="utf-8")
-    unke_path.write_text(json.dumps(unke_rows), encoding="utf-8")
+    mq_path.write_text(json.dumps(mq_rows), encoding="utf-8")
     wbe_path.write_text(json.dumps(wbe_rows), encoding="utf-8")
 
     out_summary = tmp_path / "g0_candidate_summary.json"
@@ -226,12 +250,18 @@ def test_generate_candidate_summary_offline(tmp_path: Path) -> None:
         cache_dir=tmp_path / "cache",
         local_sources={
             "counterfact": cf_path,
-            "unkebench": unke_path,
+            "mquake": mq_path,
             "wikibigedit": wbe_path,
         },
     )
     assert out_summary.exists()
     assert summary["download_budget"]["within_budget"] is True
     assert summary["candidate_counts"]["total_valid"] == 330
+    assert summary["placeholder_o_old_count"] == 0
+    assert summary["mquake_hop_validation"]["all_in_2_to_4"] is True
     assert summary["leakage_check"]["stratified_300_dry_run"]["passed"] is True
-    assert summary["leakage_check"]["stratified_300_dry_run"]["selected_count"] == 300
+    assert summary["leakage_check"]["stratified_300_dry_run"]["source_counts"] == {
+        "counterfact": 100,
+        "mquake": 100,
+        "wikibigedit": 100,
+    }
