@@ -1,0 +1,352 @@
+"""Deterministic Living LaTeX asset generator from raw JSONL logs or PENDING_G0 mode."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+
+from src.common.schemas import LogitLensStep, load_sprint_config, sha256_file
+from src.eval.runner import aggregate_sprint_metrics, load_raw_eval_logs
+
+PENDING_TOKEN = r"PENDING\_G0"
+
+_MODEL_PREFIX = {
+    "llama3_8b": "Llama",
+    "qwen25_7b": "Qwen",
+}
+_MODEL_DISPLAY = {
+    "llama3_8b": "LLaMA-3-8B-Instruct",
+    "qwen25_7b": "Qwen2.5-7B-Instruct",
+}
+_METHOD_PREFIX = {
+    "alphaedit": "AlphaEdit",
+    "anyedit": "AnyEdit",
+    "alphaedit_overtone": "AlphaEditOvertone",
+}
+_METHOD_DISPLAY = {
+    "alphaedit": "AlphaEdit",
+    "anyedit": "AnyEdit",
+    "alphaedit_overtone": "AlphaEdit+OVERTONE",
+}
+
+
+def _fmt_pct(value: float | None, signed: bool = False) -> str:
+    if value is None:
+        return PENDING_TOKEN
+    pct = value * 100.0
+    if signed:
+        return f"{pct:+.1f}\\%"
+    return f"{pct:.1f}\\%"
+
+
+def _fmt_pos(value: float | None) -> str:
+    if value is None:
+        return "--"
+    return f"{value:.1f}"
+
+
+def _build_macro_dict(summary: dict[str, Any] | None, pending_mode: bool) -> dict[str, str]:
+    """Build deterministic macro-name -> LaTeX-value mapping."""
+    macros: dict[str, str] = {}
+    if pending_mode or summary is None:
+        macros["SprintSampleCount"] = PENDING_TOKEN
+        macros["SprintKConfThreshold"] = PENDING_TOKEN
+        macros["SprintDecisionStatus"] = PENDING_TOKEN
+        for m_prefix in _MODEL_PREFIX.values():
+            for b_prefix in _METHOD_PREFIX.values():
+                if b_prefix == "AlphaEditOvertone":
+                    macros[f"{m_prefix}{b_prefix}FFR"] = PENDING_TOKEN
+                    macros[f"{m_prefix}{b_prefix}FFRCond"] = PENDING_TOKEN
+                else:
+                    macros[f"{m_prefix}{b_prefix}FFR"] = PENDING_TOKEN
+                    macros[f"{m_prefix}{b_prefix}FFRCond"] = PENDING_TOKEN
+                macros[f"{m_prefix}{b_prefix}PreFallbackAcc"] = PENDING_TOKEN
+                macros[f"{m_prefix}{b_prefix}Locality"] = PENDING_TOKEN
+                macros[f"{m_prefix}{b_prefix}MedianFallbackPos"] = PENDING_TOKEN
+            macros[f"{m_prefix}OracleFFRReduction"] = PENDING_TOKEN
+            macros[f"{m_prefix}OracleSuppressedFFR"] = PENDING_TOKEN
+            macros[f"{m_prefix}SubjectReinjectionDelta"] = PENDING_TOKEN
+            macros[f"{m_prefix}SubjectReinjectedFFR"] = PENDING_TOKEN
+        return macros
+
+    macros["SprintSampleCount"] = str(summary["sample_count"])
+    macros["SprintKConfThreshold"] = f"{float(summary['kconf_threshold']):.2f}"
+    macros["SprintDecisionStatus"] = summary["g2_gate"]["decision"].replace("_", r"\_")
+
+    for model_key, m_prefix in _MODEL_PREFIX.items():
+        for method_key, b_prefix in _METHOD_PREFIX.items():
+            stats = summary["baselines"][model_key].get(method_key)
+            if stats is None:
+                macros[f"{m_prefix}{b_prefix}FFR"] = PENDING_TOKEN
+                macros[f"{m_prefix}{b_prefix}FFRCond"] = PENDING_TOKEN
+                macros[f"{m_prefix}{b_prefix}PreFallbackAcc"] = PENDING_TOKEN
+                macros[f"{m_prefix}{b_prefix}Locality"] = PENDING_TOKEN
+                macros[f"{m_prefix}{b_prefix}MedianFallbackPos"] = PENDING_TOKEN
+            else:
+                # Core FFR macro uses conditional FFR (matching G2 specification)
+                macros[f"{m_prefix}{b_prefix}FFR"] = _fmt_pct(stats["ffr_cond"])
+                macros[f"{m_prefix}{b_prefix}FFRCond"] = _fmt_pct(stats["ffr_cond"])
+                macros[f"{m_prefix}{b_prefix}PreFallbackAcc"] = _fmt_pct(stats["pre_fallback_acc"])
+                macros[f"{m_prefix}{b_prefix}Locality"] = _fmt_pct(stats["locality_retention"])
+                macros[f"{m_prefix}{b_prefix}MedianFallbackPos"] = _fmt_pos(
+                    stats["median_fallback_token_pos"]
+                )
+
+        interv = summary["interventions"][model_key]
+        macros[f"{m_prefix}OracleFFRReduction"] = _fmt_pct(
+            interv["oracle_relative_ffr_reduction"]
+        )
+        oracle_stats = interv["oracle_suppression"]
+        macros[f"{m_prefix}OracleSuppressedFFR"] = (
+            _fmt_pct(oracle_stats["ffr_cond"]) if oracle_stats else PENDING_TOKEN
+        )
+        macros[f"{m_prefix}SubjectReinjectionDelta"] = _fmt_pct(
+            interv["subject_reinjection_relative_delta"], signed=True
+        )
+        reinj_stats = interv["subject_reinjection"]
+        macros[f"{m_prefix}SubjectReinjectedFFR"] = (
+            _fmt_pct(reinj_stats["ffr_cond"]) if reinj_stats else PENDING_TOKEN
+        )
+
+    return macros
+
+
+def _render_metrics_tex(macros: dict[str, str]) -> str:
+    lines = ["% Auto-generated by src/eval/generate_paper_assets.py. Do not edit manually."]
+    for name, value in macros.items():
+        lines.append(rf"\newcommand{{\{name}}}{{{value}}}")
+    return "\n".join(lines) + "\n"
+
+
+def _render_ffr_table(summary: dict[str, Any] | None, pending_mode: bool) -> str:
+    rows: list[str] = []
+    for model_key, model_label in _MODEL_DISPLAY.items():
+        for method_key, method_label in _METHOD_DISPLAY.items():
+            if pending_mode or summary is None or summary["baselines"][model_key].get(method_key) is None:
+                cells = [PENDING_TOKEN] * 5
+            else:
+                st = summary["baselines"][model_key][method_key]
+                cells = [
+                    _fmt_pct(st["pre_fallback_acc"]),
+                    _fmt_pct(st["ffr_cond"]),
+                    _fmt_pct(st["ffr_all"]),
+                    _fmt_pos(st["median_fallback_token_pos"]),
+                    _fmt_pct(st["locality_retention"]),
+                ]
+            rows.append(f"{model_label} & {method_label} & " + " & ".join(cells) + r" \\")
+
+    body = "\n        ".join(rows)
+    return (
+        "% Auto-generated by src/eval/generate_paper_assets.py\n"
+        "\\begin{table}[htbp]\n"
+        "    \\centering\n"
+        "    \\caption{Baseline Pre-Fallback Accuracy, Factual Fallback Rate (FFR), and Locality Retention.}\n"
+        "    \\label{tab:ffr_summary}\n"
+        "    \\resizebox{\\linewidth}{!}{%\n"
+        "    \\begin{tabular}{llccccc}\n"
+        "        \\toprule\n"
+        "        Model & Method & Pre-Fallback Acc & $\\mathrm{FFR}_{\\mathrm{cond}}$ & $\\mathrm{FFR}_{\\mathrm{all}}$ & Median Fallback Pos & Locality \\\\\n"
+        "        \\midrule\n"
+        f"        {body}\n"
+        "        \\bottomrule\n"
+        "    \\end{tabular}}\n"
+        "\\end{table}\n"
+    )
+
+
+def _render_interventions_table(summary: dict[str, Any] | None, pending_mode: bool) -> str:
+    rows: list[str] = []
+    for model_key, model_label in _MODEL_DISPLAY.items():
+        if pending_mode or summary is None:
+            rows.append(
+                f"{model_label} & C1: Oracle Suppression ($t>10$) & {PENDING_TOKEN} & {PENDING_TOKEN} & {PENDING_TOKEN} \\\\"
+            )
+            rows.append(
+                f"{model_label} & C2: Subject Re-injection & {PENDING_TOKEN} & {PENDING_TOKEN} & {PENDING_TOKEN} \\\\"
+            )
+            continue
+
+        iv = summary["interventions"][model_key]
+        base_str = _fmt_pct(iv["baseline_ffr"])
+        o_ffr = _fmt_pct(iv["oracle_suppression"]["ffr_cond"]) if iv["oracle_suppression"] else PENDING_TOKEN
+        o_red = _fmt_pct(iv["oracle_relative_ffr_reduction"])
+        r_ffr = _fmt_pct(iv["subject_reinjection"]["ffr_cond"]) if iv["subject_reinjection"] else PENDING_TOKEN
+        r_delta = _fmt_pct(iv["subject_reinjection_relative_delta"], signed=True)
+        rows.append(f"{model_label} & C1: Oracle Suppression ($t>10$) & {base_str} & {o_ffr} & {o_red} \\\\")
+        rows.append(f"{model_label} & C2: Subject Re-injection & {base_str} & {r_ffr} & {r_delta} \\\\")
+
+    body = "\n        ".join(rows)
+    return (
+        "% Auto-generated by src/eval/generate_paper_assets.py\n"
+        "\\begin{table}[htbp]\n"
+        "    \\centering\n"
+        "    \\caption{Causal Intervention Effects on Conditional Factual Fallback Rate (Post-OVERTONE).}\n"
+        "    \\label{tab:interventions}\n"
+        "    \\resizebox{\\linewidth}{!}{%\n"
+        "    \\begin{tabular}{llccc}\n"
+        "        \\toprule\n"
+        "        Model & Intervention & Baseline $\\mathrm{FFR}_{\\mathrm{cond}}$ & Intervened $\\mathrm{FFR}_{\\mathrm{cond}}$ & Relative Change \\\\\n"
+        "        \\midrule\n"
+        f"        {body}\n"
+        "        \\bottomrule\n"
+        "    \\end{tabular}}\n"
+        "\\end{table}\n"
+    )
+
+
+def _render_logit_lens_figure(
+    out_pdf: Path,
+    lens_steps: list[LogitLensStep],
+    pending_mode: bool,
+) -> None:
+    out_pdf.parent.mkdir(parents=True, exist_ok=True)
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.6), sharey=True)
+
+    if pending_mode or not lens_steps:
+        for ax, (_, title) in zip(axes, _MODEL_DISPLAY.items()):
+            ax.set_title(title)
+            ax.set_xlabel("Generation Token Step $t$")
+            ax.set_xlim(0, 64)
+            ax.set_ylim(0.0, 1.0)
+            ax.grid(alpha=0.25, linestyle="--")
+            ax.text(
+                0.5,
+                0.5,
+                "PENDING_G0\n(No Runs Executed)",
+                ha="center",
+                va="center",
+                transform=ax.transAxes,
+                fontsize=11,
+                color="#555555",
+            )
+        axes[0].set_ylabel("Mean Final-Layer Probability")
+        fig.suptitle("Logit-Lens Trajectory: P(o_old) vs P(o*) [PENDING_G0]", fontsize=12)
+    else:
+        for ax, (model_key, title) in zip(axes, _MODEL_DISPLAY.items()):
+            model_steps = [s for s in lens_steps if s.model_key == model_key]
+            ax.set_title(title)
+            ax.set_xlabel("Generation Token Step $t$")
+            ax.set_ylim(0.0, 1.0)
+            ax.grid(alpha=0.25, linestyle="--")
+            if not model_steps:
+                ax.text(0.5, 0.5, "No Logit-Lens Logs", ha="center", va="center", transform=ax.transAxes)
+                continue
+
+            max_layer = max(s.layer_idx for s in model_steps)
+            final_layer_steps = [s for s in model_steps if s.layer_idx == max_layer]
+            by_step: dict[int, list[LogitLensStep]] = defaultdict(list)
+            for s in final_layer_steps:
+                by_step[s.token_step].append(s)
+
+            xs = sorted(by_step.keys())
+            mean_old = [sum(s.p_o_old for s in by_step[t]) / len(by_step[t]) for t in xs]
+            mean_new = [sum(s.p_o_new for s in by_step[t]) / len(by_step[t]) for t in xs]
+            ax.plot(xs, mean_old, label="P(o_old)", marker="o", linewidth=1.8, color="#d62728")
+            ax.plot(xs, mean_new, label="P(o*)", marker="s", linewidth=1.8, color="#1f77b4")
+            ax.legend(loc="best", frameon=True)
+
+        axes[0].set_ylabel(r"Mean Final-Layer Probability")
+        fig.suptitle("Logit-Lens Trajectory: P(o_old) vs P(o*)", fontsize=12)
+
+    fig.tight_layout()
+    fig.savefig(out_pdf, format="pdf", metadata={"CreationDate": None})
+    plt.close(fig)
+
+
+def generate_paper_assets(
+    raw_logs_dir: Path | str,
+    out_dir: Path | str,
+    pending_mode: bool = False,
+    config_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Deterministically generate metrics.tex, tables, figures, and provenance.json."""
+    out_root = Path(out_dir)
+    tables_dir = out_root / "tables"
+    figures_dir = out_root / "figures"
+    tables_dir.mkdir(parents=True, exist_ok=True)
+    figures_dir.mkdir(parents=True, exist_ok=True)
+
+    min_ffr = 0.15
+    min_oracle_red = 0.40
+    if config_path is not None and Path(config_path).exists():
+        cfg = load_sprint_config(config_path)
+        g2 = cfg.get("gates", {}).get("g2_go_criteria", {})
+        min_ffr = float(g2.get("min_ffr_after_alphaedit_overtone", min_ffr))
+        min_oracle_red = float(g2.get("min_oracle_relative_ffr_reduction", min_oracle_red))
+
+    input_sha256: dict[str, str] = {}
+    lens_steps: list[LogitLensStep] = []
+    summary: dict[str, Any] | None = None
+
+    if not pending_mode:
+        loaded = load_raw_eval_logs(raw_logs_dir)
+        input_sha256 = loaded["input_sha256"]
+        lens_steps = loaded["logit_lens_steps"]
+        summary = aggregate_sprint_metrics(
+            generation_logs=loaded["generation_logs"],
+            dataset_manifest=loaded["manifest"],
+            min_ffr_after_alphaedit_overtone=min_ffr,
+            min_oracle_relative_ffr_reduction=min_oracle_red,
+        )
+
+    macros = _build_macro_dict(summary, pending_mode=pending_mode)
+    metrics_path = out_root / "metrics.tex"
+    ffr_table_path = tables_dir / "ffr_summary.tex"
+    interv_table_path = tables_dir / "interventions.tex"
+    fig_path = figures_dir / "logit_lens_trajectory.pdf"
+    prov_path = out_root / "provenance.json"
+
+    metrics_path.write_text(_render_metrics_tex(macros), encoding="utf-8")
+    ffr_table_path.write_text(_render_ffr_table(summary, pending_mode=pending_mode), encoding="utf-8")
+    interv_table_path.write_text(
+        _render_interventions_table(summary, pending_mode=pending_mode), encoding="utf-8"
+    )
+    _render_logit_lens_figure(fig_path, lens_steps=lens_steps, pending_mode=pending_mode)
+
+    output_sha256 = {
+        "metrics.tex": sha256_file(metrics_path),
+        "tables/ffr_summary.tex": sha256_file(ffr_table_path),
+        "tables/interventions.tex": sha256_file(interv_table_path),
+        "figures/logit_lens_trajectory.pdf": sha256_file(fig_path),
+    }
+
+    provenance: dict[str, Any] = {
+        "mode": "PENDING_G0" if pending_mode else "COMPUTED",
+        "raw_logs_dir": str(raw_logs_dir),
+        "input_sha256": input_sha256,
+        "output_sha256": output_sha256,
+        "macro_names": list(macros.keys()),
+        "macros": macros,
+        "summary": summary,
+    }
+    prov_path.write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return provenance
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate Living LaTeX paper assets.")
+    parser.add_argument("--raw-logs-dir", default="logs/raw", help="Directory containing raw JSONL logs.")
+    parser.add_argument("--out-dir", default="paper/generated", help="Output directory for LaTeX assets.")
+    parser.add_argument("--config", default="configs/sprint_p1.yaml", help="Sprint config YAML path.")
+    parser.add_argument("--pending", action="store_true", help="Emit PENDING_G0 placeholder assets.")
+    args = parser.parse_args()
+
+    prov = generate_paper_assets(
+        raw_logs_dir=args.raw_logs_dir,
+        out_dir=args.out_dir,
+        pending_mode=args.pending,
+        config_path=args.config,
+    )
+    print(json.dumps({"mode": prov["mode"], "out_dir": args.out_dir, "macros": len(prov["macro_names"])}))
+
+
+if __name__ == "__main__":
+    main()
