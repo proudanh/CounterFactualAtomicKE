@@ -1,0 +1,173 @@
+{
+  "mode": "PRE_G0_LIGHTWEIGHT_VALIDATION",
+  "g0_locked": false,
+  "seed": 42,
+  "kconf_threshold": 0.8,
+  "download_budget": {
+    "total_bytes": 25179504,
+    "total_mb": 24.013,
+    "max_budget_bytes": 52428800,
+    "within_budget": true,
+    "per_source_bytes": {
+      "counterfact": 1250790,
+      "unkebench": 4466177,
+      "wikibigedit": 19462537
+    }
+  },
+  "candidate_counts": {
+    "total_valid": 1500,
+    "per_source_attempted": {
+      "counterfact": 500,
+      "unkebench": 500,
+      "wikibigedit": 500
+    },
+    "per_source_valid": {
+      "counterfact": 500,
+      "unkebench": 500,
+      "wikibigedit": 500
+    }
+  },
+  "schema_validation_pass_rates": {
+    "counterfact": 1.0,
+    "unkebench": 1.0,
+    "wikibigedit": 1.0
+  },
+  "leakage_check": {
+    "raw_pool_combined": {
+      "passed": false,
+      "duplicate_edited_pairs": 1,
+      "subject_overlaps": 48,
+      "subject_relation_overlaps": 14
+    },
+    "raw_pool_per_source": {
+      "counterfact": {
+        "passed": false,
+        "duplicate_edited_pairs": 1,
+        "subject_overlaps": 8,
+        "subject_relation_overlaps": 5
+      },
+      "unkebench": {
+        "passed": false,
+        "duplicate_edited_pairs": 0,
+        "subject_overlaps": 6,
+        "subject_relation_overlaps": 6
+      },
+      "wikibigedit": {
+        "passed": false,
+        "duplicate_edited_pairs": 0,
+        "subject_overlaps": 5,
+        "subject_relation_overlaps": 3
+      }
+    },
+    "stratified_300_dry_run": {
+      "passed": true,
+      "selected_count": 300,
+      "source_counts": {
+        "counterfact": 100,
+        "unkebench": 100,
+        "wikibigedit": 100
+      },
+      "duplicate_edited_pairs": 0,
+      "subject_overlaps": 0,
+      "subject_relation_overlaps": 0
+    }
+  },
+  "sample_lengths": {
+    "counterfact": {
+      "prompt_chars": {
+        "min": 8,
+        "median": 33.0,
+        "max": 68,
+        "mean": 32.7
+      },
+      "o_old_chars": {
+        "min": 3,
+        "median": 6.0,
+        "max": 12,
+        "mean": 6.72
+      },
+      "o_new_chars": {
+        "min": 3,
+        "median": 7.0,
+        "max": 14,
+        "mean": 6.83
+      },
+      "locality_prompt_chars": {
+        "min": 8,
+        "median": 31.0,
+        "max": 86,
+        "mean": 32.37
+      },
+      "paraphrase_count": {
+        "min": 2,
+        "median": 2.0,
+        "max": 2,
+        "mean": 2.0
+      }
+    },
+    "unkebench": {
+      "prompt_chars": {
+        "min": 25,
+        "median": 80.0,
+        "max": 215,
+        "mean": 80.91
+      },
+      "o_old_chars": {
+        "min": 19,
+        "median": 19.0,
+        "max": 19,
+        "mean": 19.0
+      },
+      "o_new_chars": {
+        "min": 306,
+        "median": 574.0,
+        "max": 976,
+        "mean": 576.69
+      },
+      "locality_prompt_chars": {
+        "min": 16,
+        "median": 110.0,
+        "max": 2038,
+        "mean": 245.65
+      },
+      "paraphrase_count": {
+        "min": 1,
+        "median": 1.0,
+        "max": 1,
+        "mean": 1.0
+      }
+    },
+    "wikibigedit": {
+      "prompt_chars": {
+        "min": 19,
+        "median": 54.0,
+        "max": 134,
+        "mean": 55.36
+      },
+      "o_old_chars": {
+        "min": 3,
+        "median": 10.0,
+        "max": 48,
+        "mean": 12.82
+      },
+      "o_new_chars": {
+        "min": 3,
+        "median": 9.0,
+        "max": 48,
+        "mean": 12.42
+      },
+      "locality_prompt_chars": {
+        "min": 18,
+        "median": 53.0,
+        "max": 136,
+        "mean": 54.75
+      },
+      "paraphrase_count": {
+        "min": 2,
+        "median": 2.0,
+        "max": 2,
+        "mean": 2.0
+      }
+    }
+  }
+}
