@@ -10,21 +10,75 @@ from src.common.schemas import FactRecord
 from src.editors.base import BaseEditor
 
 
+class FactoredNullProjector:
+    """Memory-safe factored orthogonal projector ``P = I - U_0 U_0^T``."""
+
+    def __init__(self, u_0: torch.Tensor) -> None:
+        self.u_0: torch.Tensor = u_0.detach().float()
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        d_in = self.u_0.shape[0]
+        return (d_in, d_in)
+
+    @property
+    def device(self) -> torch.device:
+        return self.u_0.device
+
+    def to(self, device: torch.device | str) -> FactoredNullProjector:
+        target = torch.device(device)
+        if self.u_0.device == target:
+            return self
+        return FactoredNullProjector(self.u_0.to(target))
+
+    def project(self, x: torch.Tensor) -> torch.Tensor:
+        u = self.u_0.to(device=x.device, dtype=torch.float32)
+        x_f = x.float()
+        if u.shape[1] == 0:
+            return x_f
+        return x_f - u @ (u.T @ x_f)
+
+    def __matmul__(self, x: torch.Tensor) -> torch.Tensor:
+        return self.project(x)
+
+
 def compute_null_space_projector(
     keys_or_cov: torch.Tensor,
     null_threshold: float = 1e-5,
     svd_rank: int | None = None,
     is_covariance: bool = False,
-) -> torch.Tensor:
-    """Compute orthogonal null-space projector P = I - U_0 U_0^T from K_0 K_0^T."""
+) -> torch.Tensor | FactoredNullProjector:
+    """Compute orthogonal null-space projector ``P = I - U_0 U_0^T`` from ``K_0 K_0^T``.
+
+    Uses memory-safe thin SVD (returning ``FactoredNullProjector``) when
+    ``not is_covariance`` and ``d_in > 512`` and ``N_0 < d_in``, avoiding dense
+    ``(d_in, d_in)`` allocation on 7B/8B models (e.g. ``18944 x 18944``).
+    """
     mat = keys_or_cov.detach().float()
+    d_in = mat.shape[0]
+
+    if not is_covariance and d_in > 512 and mat.shape[1] < d_in:
+        if mat.shape[1] == 0:
+            return FactoredNullProjector(
+                torch.zeros(d_in, 0, device=mat.device, dtype=torch.float32)
+            )
+        u, s, _ = torch.linalg.svd(mat, full_matrices=False)
+        if svd_rank is not None:
+            k = max(0, min(int(svd_rank), u.shape[1]))
+            u_0 = u[:, :k]
+        else:
+            eigvals = s.pow(2)
+            max_eig = float(eigvals.max().item()) if eigvals.numel() > 0 else 0.0
+            cutoff = max(float(null_threshold), max_eig * 1e-6)
+            u_0 = u[:, eigvals > cutoff]
+        return FactoredNullProjector(u_0)
+
     if is_covariance:
         cov = 0.5 * (mat + mat.T)
     else:
         cov = mat @ mat.T
         cov = 0.5 * (cov + cov.T)
 
-    d_in = cov.shape[0]
     eigvals, eigvecs = torch.linalg.eigh(cov)
 
     if svd_rank is not None:
@@ -46,7 +100,7 @@ def compute_null_space_projector(
 def solve_null_space_update(
     k_mat: torch.Tensor,
     residual: torch.Tensor,
-    projector: torch.Tensor | None = None,
+    projector: torch.Tensor | FactoredNullProjector | None = None,
     reg_lambda: float = 1e-2,
 ) -> torch.Tensor:
     """Solve ΔW minimizing ||ΔW K_1 - R||_F^2 + L2||ΔW||_F^2 in row space of P.
@@ -55,8 +109,13 @@ def solve_null_space_update(
         ΔW = R (K_proj^T K_proj + L2 I_m)^{-1} K_proj^T,  where K_proj = P K_1.
     """
     k_f = k_mat.detach().float()
-    r_f = residual.detach().float()
-    k_proj = projector.float() @ k_f if projector is not None else k_f
+    r_f = residual.detach().float().to(k_f.device)
+    if projector is None:
+        k_proj = k_f
+    elif isinstance(projector, FactoredNullProjector):
+        k_proj = projector.to(k_f.device).project(k_f)
+    else:
+        k_proj = projector.to(device=k_f.device, dtype=torch.float32) @ k_f
 
     m = k_proj.shape[1]
     gram = k_proj.T @ k_proj + reg_lambda * torch.eye(
@@ -148,17 +207,18 @@ class AlphaEditEditor(BaseEditor):
         layer_idx: int,
     ) -> torch.Tensor:
         """Collect preserved key vectors K_0 (d_in, N_0) from down_proj inputs."""
+        layer_device = cls.get_down_proj_module(model, layer_idx).weight.device
         if not preserved_prompts:
             down_proj = cls.get_down_proj_module(model, layer_idx)
             return torch.zeros(
-                down_proj.in_features, 0, device=cls.get_model_device(model), dtype=torch.float32
+                down_proj.in_features, 0, device=layer_device, dtype=torch.float32
             )
 
-        device = cls.get_model_device(model)
+        input_device = cls.get_input_device(model)
         keys: list[torch.Tensor] = []
         for prompt in preserved_prompts:
             ids = tokenizer.encode(prompt, add_special_tokens=True)
-            input_ids = torch.tensor([ids], dtype=torch.long, device=device)
+            input_ids = torch.tensor([ids], dtype=torch.long, device=input_device)
             keys.append(cls.capture_down_proj_keys(model, input_ids, layer_idx=layer_idx))
         return torch.cat(keys, dim=1)
 
@@ -168,11 +228,11 @@ class AlphaEditEditor(BaseEditor):
         prompt_ids_list: list[list[int]],
         anchor_positions: list[int],
         target_h_goals: list[torch.Tensor],
-        projectors: dict[int, torch.Tensor] | None = None,
+        projectors: dict[int, torch.Tensor | FactoredNullProjector] | None = None,
         restore_original: bool = True,
     ) -> dict[str, torch.Tensor]:
-        """Sequentially compute and apply layer updates, returning deltas."""
-        device = self.get_model_device(model)
+        """Sequentially compute and apply layer updates, returning CPU deltas."""
+        input_device = self.get_input_device(model)
         target_layer = self.edit_layers[-1]
         orig_weights = {
             layer_idx: self.get_down_proj_module(model, layer_idx).weight.detach().clone()
@@ -183,19 +243,21 @@ class AlphaEditEditor(BaseEditor):
         try:
             for idx, layer_idx in enumerate(self.edit_layers):
                 rem_layers = len(self.edit_layers) - idx
+                down_proj = self.get_down_proj_module(model, layer_idx)
+                layer_device = down_proj.weight.device
                 k_cols: list[torch.Tensor] = []
                 r_cols: list[torch.Tensor] = []
 
                 for p_ids, a_pos, h_goal in zip(prompt_ids_list, anchor_positions, target_h_goals):
-                    input_tensor = torch.tensor([p_ids], dtype=torch.long, device=device)
+                    input_tensor = torch.tensor([p_ids], dtype=torch.long, device=input_device)
                     k_vec = self.capture_down_proj_keys(
                         model, input_tensor, layer_idx=layer_idx, positions=[a_pos]
-                    ).squeeze(1)
+                    ).squeeze(1).to(layer_device)
                     h_curr = self._capture_layer_output_at_pos(
                         model, input_tensor, layer_idx=target_layer, anchor_pos=a_pos
-                    )
+                    ).to(layer_device)
                     k_cols.append(k_vec)
-                    r_cols.append((h_goal - h_curr) / float(rem_layers))
+                    r_cols.append((h_goal.to(layer_device) - h_curr) / float(rem_layers))
 
                 k_mat = torch.stack(k_cols, dim=1)
                 r_mat = torch.stack(r_cols, dim=1)
@@ -206,10 +268,9 @@ class AlphaEditEditor(BaseEditor):
                     projector=proj,
                     reg_lambda=self.L2,
                 )
-                down_proj = self.get_down_proj_module(model, layer_idx)
                 with torch.no_grad():
                     down_proj.weight.data.add_(
-                        dw.to(device=down_proj.weight.device, dtype=down_proj.weight.dtype)
+                        dw.to(device=layer_device, dtype=down_proj.weight.dtype)
                     )
 
             deltas = {
@@ -246,10 +307,11 @@ class AlphaEditEditor(BaseEditor):
             raise ValueError("records must be non-empty")
 
         num_layers = self.get_num_layers(model)
-        device = self.get_model_device(model)
+        input_device = self.get_input_device(model)
         target_layer = self.edit_layers[-1]
+        target_layer_device = self.get_down_proj_module(model, target_layer).weight.device
 
-        projectors: dict[int, torch.Tensor] | None = None
+        projectors: dict[int, torch.Tensor | FactoredNullProjector] | None = None
         if preserved_prompts:
             projectors = {}
             for layer_idx in self.edit_layers:
@@ -264,7 +326,7 @@ class AlphaEditEditor(BaseEditor):
 
         for rec in records:
             p_ids = tokenizer.encode(rec.prompt, add_special_tokens=True)
-            t_ids = tokenizer.encode(rec.o_new, add_special_tokens=False)
+            t_ids = self.encode_target_tokens(tokenizer, rec.prompt, rec.o_new)
             if not t_ids:
                 raise ValueError(f"Record {rec.fact_id} produced empty target tokens for o_new")
             a_pos = self.find_anchor_pos(
@@ -291,11 +353,14 @@ class AlphaEditEditor(BaseEditor):
                 tokenizer=tokenizer,
             )
             h_init = self._capture_layer_output_at_pos(
-                model, torch.tensor([p_ids], dtype=torch.long, device=device), target_layer, a_pos
-            )
+                model,
+                torch.tensor([p_ids], dtype=torch.long, device=input_device),
+                target_layer,
+                a_pos,
+            ).to(target_layer_device)
             prompt_ids_list.append(p_ids)
             anchor_positions.append(a_pos)
-            target_h_goals.append(h_init + delta_v.float())
+            target_h_goals.append(h_init + delta_v.float().to(target_layer_device))
 
         return self._apply_layer_updates(
             model=model,

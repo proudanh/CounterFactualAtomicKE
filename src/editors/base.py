@@ -53,6 +53,42 @@ class BaseEditor(ABC):
     def get_model_device(model: nn.Module) -> torch.device:
         return next(model.parameters()).device
 
+    @classmethod
+    def get_input_device(cls, model: nn.Module) -> torch.device:
+        """Return safe non-meta execution device for input_ids in split cuda:0/cpu models."""
+        inner = getattr(model, "model", None)
+        embed = getattr(inner, "embed_tokens", None) if inner is not None else None
+        if embed is not None:
+            hook = getattr(embed, "_hf_hook", None)
+            exec_dev = getattr(hook, "execution_device", None) if hook is not None else None
+            if exec_dev is not None and str(exec_dev) != "meta":
+                return torch.device(exec_dev)
+            if hasattr(embed, "weight") and embed.weight.device.type != "meta":
+                return embed.weight.device
+        for param in model.parameters():
+            if param.device.type != "meta":
+                return param.device
+        return torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+
+    @staticmethod
+    def encode_target_tokens(tokenizer: Any, prompt: str, target: str) -> list[int]:
+        """Encode target continuation tokens with BPE leading-space handling.
+
+        For Hugging Face tokenizers (exposing ``encode_plus``), prepends a single
+        space when ``prompt`` has no trailing whitespace and ``target`` has no
+        leading whitespace. Keeps bare encoding for synthetic tokenizers.
+        """
+        text = target
+        if (
+            hasattr(tokenizer, "encode_plus")
+            and prompt
+            and not prompt[-1].isspace()
+            and target
+            and not target[0].isspace()
+        ):
+            text = f" {target}"
+        return tokenizer.encode(text, add_special_tokens=False)
+
     @staticmethod
     def find_anchor_pos(
         tokenizer: Any,
@@ -97,6 +133,7 @@ class BaseEditor(ABC):
         Returns tensor of shape (intermediate_size, num_selected_positions).
         """
         down_proj = cls.get_down_proj_module(model, layer_idx)
+        input_ids = input_ids.to(cls.get_input_device(model))
         captured: list[torch.Tensor] = []
 
         def pre_hook(_mod: nn.Module, inp: tuple[torch.Tensor, ...]) -> None:
@@ -127,6 +164,7 @@ class BaseEditor(ABC):
         anchor_pos: int,
     ) -> torch.Tensor:
         layer_mod = model.model.layers[layer_idx]
+        input_ids = input_ids.to(cls.get_input_device(model))
         captured: list[torch.Tensor] = []
 
         def hook(_mod: nn.Module, _inp: tuple[torch.Tensor, ...], out: Any) -> None:
@@ -161,28 +199,29 @@ class BaseEditor(ABC):
     ) -> torch.Tensor:
         """Optimize residual δ added to down_proj output at (layer_idx, anchor_pos).
 
-        Mirrors upstream ROME/MEMIT/AlphaEdit ``compute_z`` with ``v_weight_decay``,
-        ``clamp_norm_factor`` norm clipping against ``||z_init||``, and ``kl_factor``
-        KL preservation on the essence prompt ``f"{subject} is a"``.
+        Cross-device safe for split ``cuda:0`` + ``cpu`` models: input IDs reside on
+        ``get_input_device(model)``, ``delta`` on ``down_proj.weight.device``, and
+        loss terms are aligned on ``logits.device``.
         """
         if not target_ids:
             raise ValueError("target_ids must be non-empty")
 
         weight_decay = float(l2_reg if l2_reg is not None else v_weight_decay)
-        device = cls.get_model_device(model)
+        input_device = cls.get_input_device(model)
         num_layers = cls.get_num_layers(model)
         down_proj = cls.get_down_proj_module(model, layer_idx)
+        layer_device = down_proj.weight.device
         hidden_size = down_proj.out_features
 
-        full_ids = torch.tensor([prompt_ids + target_ids], dtype=torch.long, device=device)
-        prompt_tensor = torch.tensor([prompt_ids], dtype=torch.long, device=device)
-        target_tensor = torch.tensor([target_ids], dtype=torch.long, device=device)
+        full_ids = torch.tensor([prompt_ids + target_ids], dtype=torch.long, device=input_device)
+        prompt_tensor = torch.tensor([prompt_ids], dtype=torch.long, device=input_device)
+        target_tensor = torch.tensor([target_ids], dtype=torch.long)
         pred_start = len(prompt_ids) - 1
         pred_end = pred_start + len(target_ids)
 
         target_init = cls._capture_layer_output_at_pos(
             model, prompt_tensor, layer_idx=layer_idx, anchor_pos=anchor_pos
-        )
+        ).to(layer_device)
         init_norm_sq = target_init.pow(2).sum().clamp(min=1e-6)
 
         essence_tensor: torch.Tensor | None = None
@@ -191,7 +230,7 @@ class BaseEditor(ABC):
         if kl_factor > 0.0 and subject.strip() and tokenizer is not None:
             essence_ids = tokenizer.encode(f"{subject} is a", add_special_tokens=True)
             if essence_ids:
-                essence_tensor = torch.tensor([essence_ids], dtype=torch.long, device=device)
+                essence_tensor = torch.tensor([essence_ids], dtype=torch.long, device=input_device)
                 essence_anchor = cls.find_anchor_pos(
                     tokenizer,
                     essence_ids,
@@ -204,7 +243,7 @@ class BaseEditor(ABC):
                     ref_logits = model(input_ids=essence_tensor, use_cache=False).logits[:, -1, :]
                     ref_kl_log_probs = F.log_softmax(ref_logits.float(), dim=-1).detach()
 
-        delta = torch.zeros(hidden_size, dtype=torch.float32, device=device, requires_grad=True)
+        delta = torch.zeros(hidden_size, dtype=torch.float32, device=layer_device, requires_grad=True)
         optimizer = torch.optim.Adam([delta], lr=lr)
 
         saved_req_grad = [p.requires_grad for p in model.parameters()]
@@ -216,7 +255,7 @@ class BaseEditor(ABC):
         def hook_fn(_mod: nn.Module, _inp: tuple[torch.Tensor, ...], out: torch.Tensor) -> torch.Tensor:
             patched = out.clone()
             pos = active_pos[0]
-            patched[:, pos, :] = patched[:, pos, :] + delta.to(out.dtype)
+            patched[:, pos, :] = patched[:, pos, :] + delta.to(device=out.device, dtype=out.dtype)
             return patched
 
         handle = down_proj.register_forward_hook(hook_fn)
@@ -226,9 +265,10 @@ class BaseEditor(ABC):
                 active_pos[0] = anchor_pos
                 logits = model(input_ids=full_ids, use_cache=False).logits
                 target_logits = logits[:, pred_start:pred_end, :]
-                nll_loss = loss_fn(target_logits.float(), target_tensor)
+                loss_device = target_logits.device
+                nll_loss = loss_fn(target_logits.float(), target_tensor.to(loss_device))
 
-                wd_loss = weight_decay * delta.pow(2).sum() / init_norm_sq
+                wd_loss = (weight_decay * delta.pow(2).sum() / init_norm_sq).to(loss_device)
                 loss = nll_loss + wd_loss
 
                 if essence_tensor is not None and ref_kl_log_probs is not None:
@@ -236,9 +276,12 @@ class BaseEditor(ABC):
                     kl_logits = model(input_ids=essence_tensor, use_cache=False).logits[:, -1, :]
                     cur_kl_log_probs = F.log_softmax(kl_logits.float(), dim=-1)
                     kl_loss = kl_factor * F.kl_div(
-                        cur_kl_log_probs, ref_kl_log_probs, log_target=True, reduction="batchmean"
+                        cur_kl_log_probs,
+                        ref_kl_log_probs.to(cur_kl_log_probs.device),
+                        log_target=True,
+                        reduction="batchmean",
                     )
-                    loss = loss + kl_loss
+                    loss = loss + kl_loss.to(loss_device)
 
                 loss.backward()
                 optimizer.step()

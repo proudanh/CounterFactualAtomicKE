@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 import torch
 import torch.nn.functional as F
 
@@ -142,3 +143,76 @@ def test_optimize_value_residual_respects_clamp_norm_and_kl_factor(
     )
     max_allowed = clamp * h_init.norm().item() + 1e-4
     assert delta.norm().item() <= max_allowed
+
+
+def test_factored_null_projector_thin_svd_and_high_dim() -> None:
+    from src.editors.alphaedit import FactoredNullProjector, solve_null_space_update
+
+    torch.manual_seed(0)
+    k_0 = torch.randn(1024, 16)
+    proj = compute_null_space_projector(k_0, null_threshold=1e-5)
+    assert isinstance(proj, FactoredNullProjector)
+    assert proj.shape == (1024, 1024)
+    assert torch.norm(proj @ k_0).item() < 1e-4
+
+    k_1 = torch.randn(1024, 3)
+    residual = torch.randn(64, 3)
+    dw = solve_null_space_update(k_1, residual, projector=proj, reg_lambda=1e-3)
+    assert dw.shape == (64, 1024)
+    assert torch.norm(dw @ k_0).item() < 1e-3
+
+
+def test_encode_target_tokens_bpe_leading_space(tiny_tokenizer) -> None:
+    from src.editors.base import BaseEditor
+
+    # Synthetic tokenizer without encode_plus keeps bare encoding
+    assert BaseEditor.encode_target_tokens(tiny_tokenizer, "The Eiffel Tower is in", "Rome") == (
+        tiny_tokenizer.encode("Rome", add_special_tokens=False)
+    )
+
+    class _MockHFTokenizer:
+        def encode_plus(self, text: str, **kwargs):
+            return {"input_ids": self.encode(text)}
+
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            return [10] if text.startswith(" ") else [99]
+
+    hf_tok = _MockHFTokenizer()
+    assert BaseEditor.encode_target_tokens(hf_tok, "Located in", "Rome") == [10]
+    assert BaseEditor.encode_target_tokens(hf_tok, "Located in ", "Rome") == [99]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for mixed cuda:0/cpu test")
+def test_cross_device_split_cuda_cpu_edit_safety(
+    tiny_llama, tiny_tokenizer, sample_fact_records
+) -> None:
+    from accelerate import dispatch_model
+    from src.editors.anyedit import AnyEditEditor
+    from src.editors.overtone import AlphaEditOvertoneEditor
+
+    # Dispatch decoder layers on cuda:0 while embed_tokens, norm, and lm_head stay on cpu,
+    # matching Hugging Face `device_map=build_pinned_device_map(...)`.
+    dispatch_model(
+        tiny_llama,
+        device_map={
+            "model.embed_tokens": "cpu",
+            "model.rotary_emb": 0,
+            "model.layers.0": 0,
+            "model.layers.1": 0,
+            "model.norm": "cpu",
+            "lm_head": "cpu",
+        },
+    )
+
+    rec = sample_fact_records[0]
+    pres = [rec.locality_prompt]
+
+    for editor in (
+        AlphaEditEditor([0, 1], num_steps=5, lr=0.1, L2=1e-3, nullspace_threshold=1e-5),
+        AnyEditEditor([0, 1], window_size=8, overlap=0, num_steps=5, lr=0.1, L2=1e-3),
+        AlphaEditOvertoneEditor([0, 1], num_steps=5, lr=0.1, L2=1e-3, nullspace_threshold=1e-5),
+    ):
+        deltas = editor.edit(tiny_llama, tiny_tokenizer, [rec], preserved_prompts=pres)
+        assert len(deltas) == 2
+        orig = apply_deltas(tiny_llama, deltas)
+        revert_deltas(tiny_llama, deltas, originals=orig)

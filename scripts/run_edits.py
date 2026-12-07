@@ -150,14 +150,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Dataset file is empty: {dataset_path}", file=sys.stderr)
         return 2
 
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
+
+    from src.editors.device_utils import build_pinned_device_map
 
     hf_id = model_cfg["hf_id"]
+    device_map: str | dict[str, int | str] = args.device_map
+    if args.device_map == "pinned":
+        hf_cfg = AutoConfig.from_pretrained(hf_id)
+        device_map = build_pinned_device_map(
+            num_layers=int(hf_cfg.num_hidden_layers), edit_layers=edit_layers
+        )
+
     tokenizer = AutoTokenizer.from_pretrained(hf_id)
     model = AutoModelForCausalLM.from_pretrained(
         hf_id,
-        torch_dtype=torch.bfloat16,
-        device_map=args.device_map,
+        dtype=torch.bfloat16,
+        device_map=device_map,
+        low_cpu_mem_usage=True,
     )
     model.eval()
 

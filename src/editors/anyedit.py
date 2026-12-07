@@ -7,7 +7,11 @@ import torch
 import torch.nn as nn
 
 from src.common.schemas import FactRecord
-from src.editors.alphaedit import AlphaEditEditor, compute_null_space_projector
+from src.editors.alphaedit import (
+    AlphaEditEditor,
+    FactoredNullProjector,
+    compute_null_space_projector,
+)
 
 
 @dataclass(frozen=True)
@@ -127,11 +131,12 @@ class AnyEditEditor(AlphaEditEditor):
         if not records:
             raise ValueError("records must be non-empty")
 
-        device = self.get_model_device(model)
+        input_device = self.get_input_device(model)
         target_layer = self.edit_layers[-1]
+        target_layer_device = self.get_down_proj_module(model, target_layer).weight.device
 
         k0_cache: dict[int, torch.Tensor] = {}
-        projectors: dict[int, torch.Tensor] | None = None
+        projectors: dict[int, torch.Tensor | FactoredNullProjector] | None = None
         if preserved_prompts:
             projectors = {}
             for layer_idx in self.edit_layers:
@@ -149,7 +154,7 @@ class AnyEditEditor(AlphaEditEditor):
         try:
             for rec_idx, rec in enumerate(records):
                 p_ids = tokenizer.encode(rec.prompt, add_special_tokens=True)
-                t_ids = tokenizer.encode(rec.o_new, add_special_tokens=False)
+                t_ids = self.encode_target_tokens(tokenizer, rec.prompt, rec.o_new)
                 chunks = chunk_target_tokens(
                     p_ids, t_ids, chunk_size=self.window_size, overlap=self.overlap
                 )
@@ -172,37 +177,40 @@ class AnyEditEditor(AlphaEditEditor):
                     )
                     h_init = self._capture_layer_output_at_pos(
                         model,
-                        torch.tensor([chunk.prefix_ids], dtype=torch.long, device=device),
+                        torch.tensor([chunk.prefix_ids], dtype=torch.long, device=input_device),
                         target_layer,
                         chunk.anchor_pos,
-                    )
+                    ).to(target_layer_device)
                     self._apply_layer_updates(
                         model=model,
                         prompt_ids_list=[chunk.prefix_ids],
                         anchor_positions=[chunk.anchor_pos],
-                        target_h_goals=[h_init + delta_v.float()],
+                        target_h_goals=[h_init + delta_v.float().to(target_layer_device)],
                         projectors=projectors,
                         restore_original=False,
                     )
 
-                # Accumulate edited record keys into null-space projector (AlphaEdit_ARE)
-                # so subsequent records do not overwrite previously edited facts.
                 if rec_idx + 1 < len(records):
                     if projectors is None:
                         projectors = {}
                     for layer_idx in self.edit_layers:
+                        layer_device = self.get_down_proj_module(model, layer_idx).weight.device
                         rec_keys = [
                             self.capture_down_proj_keys(
                                 model,
-                                torch.tensor([c.prefix_ids], dtype=torch.long, device=device),
+                                torch.tensor([c.prefix_ids], dtype=torch.long, device=input_device),
                                 layer_idx=layer_idx,
                                 positions=[c.anchor_pos],
-                            )
+                            ).to(layer_device)
                             for c in chunks
                         ]
                         new_k = torch.cat(rec_keys, dim=1)
                         prev_k = k0_cache.get(layer_idx)
-                        combined = new_k if prev_k is None else torch.cat([prev_k, new_k], dim=1)
+                        combined = (
+                            new_k
+                            if prev_k is None
+                            else torch.cat([prev_k.to(layer_device), new_k], dim=1)
+                        )
                         k0_cache[layer_idx] = combined
                         projectors[layer_idx] = compute_null_space_projector(
                             combined, null_threshold=self.nullspace_threshold, svd_rank=self.svd_rank
