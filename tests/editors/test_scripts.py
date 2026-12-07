@@ -34,19 +34,28 @@ def test_check_bmtt_resources_cli_outputs_valid_json() -> None:
     assert "token_value" not in payload["hf_auth"]
 
 
+def _write_unlocked_g0_config(tmp_path: Path) -> Path:
+    base_cfg = yaml.safe_load((REPO_ROOT / "configs/sprint_p1.yaml").read_text(encoding="utf-8"))
+    base_cfg["gates"]["g0_locked"] = False
+    cfg_path = tmp_path / "unlocked_g0.yaml"
+    cfg_path.write_text(yaml.safe_dump(base_cfg), encoding="utf-8")
+    return cfg_path
+
+
 def test_run_edits_refuses_real_execution_when_g0_unlocked(tmp_path: Path) -> None:
+    unlocked_cfg = _write_unlocked_g0_config(tmp_path)
     proc = subprocess.run(
         [
             sys.executable,
             "scripts/run_edits.py",
             "--config",
-            "configs/sprint_p1.yaml",
+            str(unlocked_cfg),
             "--model",
             "qwen25_7b",
             "--method",
             "alphaedit_overtone",
             "--out-dir",
-            str(tmp_path),
+            str(tmp_path / "out"),
         ],
         cwd=REPO_ROOT,
         capture_output=True,
@@ -58,12 +67,13 @@ def test_run_edits_refuses_real_execution_when_g0_unlocked(tmp_path: Path) -> No
 
 
 def test_run_edits_dry_run_succeeds_when_g0_unlocked(tmp_path: Path) -> None:
+    unlocked_cfg = _write_unlocked_g0_config(tmp_path)
     proc = subprocess.run(
         [
             sys.executable,
             "scripts/run_edits.py",
             "--config",
-            "configs/sprint_p1.yaml",
+            str(unlocked_cfg),
             "--model",
             "qwen25_7b",
             "--method",
@@ -71,7 +81,7 @@ def test_run_edits_dry_run_succeeds_when_g0_unlocked(tmp_path: Path) -> None:
             "--dataset",
             "data/manifests/g0_dataset.jsonl",
             "--out-dir",
-            str(tmp_path),
+            str(tmp_path / "out"),
             "--device-map",
             "auto",
             "--dry-run",
@@ -172,11 +182,14 @@ def test_smoke_test_efficacy_synthetic_passes() -> None:
         assert payload["results"][method]["efficacy"] > 0.90
 
 
-def test_smoke_test_efficacy_hf_blocked_when_g0_unlocked() -> None:
+def test_smoke_test_efficacy_hf_blocked_when_g0_unlocked(tmp_path: Path) -> None:
+    unlocked_cfg = _write_unlocked_g0_config(tmp_path)
     proc = subprocess.run(
         [
             sys.executable,
             "scripts/smoke_test_efficacy.py",
+            "--config",
+            str(unlocked_cfg),
             "--backend",
             "hf",
         ],
@@ -187,3 +200,24 @@ def test_smoke_test_efficacy_hf_blocked_when_g0_unlocked() -> None:
     assert proc.returncode != 0
     combined = (proc.stdout + "\n" + proc.stderr).lower()
     assert "g0" in combined or "locked" in combined
+
+
+def test_benchmark_longform_latency_on_tiny_llama(
+    tiny_llama, tiny_tokenizer, sample_fact_records
+) -> None:
+    from scripts.smoke_test_efficacy import benchmark_longform_latency
+
+    tiny_llama.config.pad_token_id = tiny_tokenizer.pad_token_id
+    tiny_llama.config.eos_token_id = tiny_tokenizer.eos_token_id
+    metrics = benchmark_longform_latency(
+        tiny_llama,
+        tiny_tokenizer,
+        sample_fact_records[0],
+        max_new_tokens=12,
+        min_new_tokens=8,
+        budget_seconds=30.0,
+    )
+    assert metrics["tokens_generated"] >= 8
+    assert metrics["longform_200tok_seconds"] >= 0.0
+    assert metrics["tokens_per_sec"] > 0.0
+    assert metrics["passes_speed_budget"] is True
