@@ -25,7 +25,7 @@
 \maketitle
 
 \begin{abstract}
-We diagnose \emph{Factual Fallback} in post-edit long-form explanations and multi-step Chain-of-Thought (CoT) reasoning across \SprintSampleCount{} high-confidence ($K_{\mathrm{Conf}} > \SprintKConfThreshold$) facts from CounterFact, UnKEBench, and WikiBigEdit. Using null-space editing (AlphaEdit), autoregressive long-form editing (AnyEdit), and token-level smoothing (AlphaEdit+OVERTONE), together with Logit-Lens trajectory analysis and causal interventions for Residual Attractor Reversion (C1) and Subject Attention Decay (C2), we evaluate whether Factual Fallback persists after mitigating Heterogeneous Token Overfitting (C3) and whether it is causally driven by residual $o_{\mathrm{old}}$ attraction. Current sprint status: \textbf{\SprintDecisionStatus}.
+We diagnose \emph{Factual Fallback} in post-edit long-form explanations and multi-hop Chain-of-Thought (CoT) reasoning across \SprintSampleCount{} high-confidence (TRACK sampling/paraphrase $K_{\mathrm{Conf}} > \SprintKConfThreshold$) facts from CounterFact, MQuAKE-CF-3k-v2 (2--4 hop), and WikiBigEdit. Using null-space editing (AlphaEdit), autoregressive chunked editing (AnyEdit), and token-level smoothing (AlphaEdit+OVERTONE), together with Logit-Lens trajectory analysis, negation-aware fallback detection, and causal interventions for Residual Attractor Reversion (C1) and Subject Attention Decay (C2), we evaluate whether Factual Fallback persists after mitigating Heterogeneous Token Overfitting (C3) and whether it is causally driven by residual $o_{\mathrm{old}}$ attraction. Current sprint status: \textbf{\SprintDecisionStatus}.
 \end{abstract}
 
 \section{Diagnostic Hypotheses (C1--C4)}
@@ -33,7 +33,7 @@ We diagnose \emph{Factual Fallback} in post-edit long-form explanations and mult
     \item \textbf{C1 (Residual Attractor Reversion):} Early generation commits to $o^{*}$, while residual parametric $o_{\mathrm{old}}$ attractors re-emerge in later tokens; tested via Oracle Decoding Suppression on $o_{\mathrm{old}}$ after step $>10$ (relative FFR reduction: LLaMA-3-8B \LlamaOracleFFRReduction{}, Qwen2.5-7B \QwenOracleFFRReduction{}).
     \item \textbf{C2 (Subject Attention Decay):} Attention to subject $s$ decays over long sequences; tested via periodic Subject Re-injection (relative FFR change: LLaMA-3-8B \LlamaSubjectReinjectionDelta{}, Qwen2.5-7B \QwenSubjectReinjectionDelta{}).
     \item \textbf{C3 (OVERTONE / HTO):} Heterogeneous Token Overfitting degrades post-edit generation; tested by comparing AlphaEdit against AlphaEdit+OVERTONE (post-OVERTONE FFR: LLaMA-3-8B \LlamaAlphaEditOvertoneFFR{}, Qwen2.5-7B \QwenAlphaEditOvertoneFFR{}).
-    \item \textbf{C4 (TRACK / Propagation Failure):} Stubborn high-$K_{\mathrm{Conf}}$ facts fail multi-step CoT propagation across reasoning hops.
+    \item \textbf{C4 (TRACK / Propagation Failure):} Stubborn high-$K_{\mathrm{Conf}}$ facts fail multi-hop CoT propagation on 2--4 hop queries that strictly require $o^{*}$ as an intermediate premise.
 \end{itemize}
 
 \section{Baseline Factual Fallback Results}

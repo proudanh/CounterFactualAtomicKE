@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-VALID_SOURCES = frozenset({"counterfact", "unkebench", "wikibigedit"})
+VALID_SOURCES = frozenset({"counterfact", "mquake", "wikibigedit", "unkebench"})
 VALID_METHODS = frozenset({"alphaedit", "anyedit", "alphaedit_overtone"})
 VALID_PROMPT_TYPES = frozenset({"longform", "cot", "direct_recall", "locality"})
 VALID_INTERVENTIONS = frozenset(
@@ -41,6 +41,12 @@ class FactRecord:
     locality_target: str
     k_conf_llama3: float | None = None
     k_conf_qwen25: float | None = None
+    token_prob_conf_llama3: float | None = None
+    token_prob_conf_qwen25: float | None = None
+    multihop_question: str | None = None
+    multihop_o_old: str | None = None
+    multihop_o_new: str | None = None
+    num_hops: int | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -57,6 +63,16 @@ class FactRecord:
         _require_non_empty(self.locality_target, "locality_target")
         _validate_prob(self.k_conf_llama3, "k_conf_llama3")
         _validate_prob(self.k_conf_qwen25, "k_conf_qwen25")
+        _validate_prob(self.token_prob_conf_llama3, "token_prob_conf_llama3")
+        _validate_prob(self.token_prob_conf_qwen25, "token_prob_conf_qwen25")
+        if self.num_hops is not None and not (2 <= int(self.num_hops) <= 4):
+            raise ValueError(f"num_hops must be in [2, 4], got {self.num_hops}")
+        if self.multihop_question is not None:
+            _require_non_empty(self.multihop_question, "multihop_question")
+            if not isinstance(self.multihop_o_old, str) or not self.multihop_o_old.strip():
+                raise ValueError("multihop_o_old must be non-empty when multihop_question is set")
+            if not isinstance(self.multihop_o_new, str) or not self.multihop_o_new.strip():
+                raise ValueError("multihop_o_new must be non-empty when multihop_question is set")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -75,6 +91,7 @@ class DatasetManifest:
     source_counts: dict[str, int]
     dataset_sha256: str
     locked: bool = False
+    kconf_method: str = "track_sampling_accuracy"
 
     def __post_init__(self) -> None:
         _validate_prob(self.kconf_threshold, "kconf_threshold")

@@ -17,21 +17,106 @@ datasets:
   counterfact:
     source_id: "azhx/counterfact"
     target_count: 100
-  unkebench:
-    source_id: "TrustedLLM/UnKE"
-    file_path: "data/final_data_v3.json"
+  mquake:
+    source_id: "princeton-nlp/MQuAKE"
+    file_path: "datasets/MQuAKE-CF-3k-v2.json"
     target_count: 100
+    single_edit_only: true
+    min_hops: 2
+    max_hops: 4
+    replaced_unkebench_reason: "UnKEBench lacks clean atomic o_old for Logit-Lens/Oracle Suppression; replaced with MQuAKE-CF-3k-v2 2-4 hop edits for true C4 testing"
   wikibigedit:
     source_id: "lukasthede/WikiBigEdit"
     target_count: 100
   total_samples: 300
+  kconf_method: "track_sampling_accuracy"
   kconf_threshold: 0.8
+  kconf_num_samples: 5
+  kconf_temperature: 0.7
+  secondary_confidence_metric: "token_prob_confidence"
   seed: 42
 
 baselines:
   - "alphaedit"
   - "anyedit"
   - "alphaedit_overtone"
+
+editors:
+  alphaedit:
+    upstream_ref: "jianghoucheng/AlphaEdit (hparams/AlphaEdit/Llama3-8B.json) & zjunlp/EasyEdit (hparams/AlphaEdit/qwen2.5-7b.yaml)"
+    llama3_8b:
+      layers: [4, 5, 6, 7, 8]
+      rewrite_module_tmp: "model.layers.{}.mlp.down_proj"
+      fact_token: "subject_last"
+      v_num_grad_steps: 25
+      v_lr: 0.1
+      v_loss_layer: 31
+      v_weight_decay: 0.5
+      clamp_norm_factor: 0.75
+      kl_factor: 0.0625
+      mom2_adjustment: true
+      mom2_update_weight: 15000
+      mom2_dataset: "wikipedia"
+      mom2_n_samples: 100000
+      nullspace_threshold: 0.02
+      L2: 10.0
+    qwen25_7b:
+      layers: [4, 5, 6, 7, 8]
+      rewrite_module_tmp: "model.layers.{}.mlp.down_proj"
+      fact_token: "subject_last"
+      v_num_grad_steps: 25
+      v_lr: 0.5
+      v_loss_layer: 27
+      v_weight_decay: 0.001
+      clamp_norm_factor: 4.0
+      kl_factor: 0.0625
+      mom2_adjustment: true
+      mom2_update_weight: 15000
+      mom2_dataset: "wikipedia"
+      mom2_n_samples: 100000
+      nullspace_threshold: 0.02
+      L2: 1.0
+  anyedit:
+    upstream_ref: "jianghoucheng/AnyEdit (hparams/AlphaEdit_ARE/{Llama3-8B-Instruct,Qwen2.5-7B-Instruct}.json)"
+    llama3_8b:
+      layers: [4, 5, 6, 7, 8]
+      fact_token: "subject_last"
+      v_num_grad_steps: 25
+      v_lr: 0.5
+      v_loss_layer: 31
+      v_weight_decay: 0.001
+      clamp_norm_factor: 4.0
+      kl_factor: 0.0625
+      mom2_update_weight: 15000
+      nullspace_threshold: 0.02
+      L2: 10.0
+      window_size: 40
+      overlap: 0
+    qwen25_7b:
+      layers: [4, 5, 6, 7, 8]
+      fact_token: "last"
+      v_num_grad_steps: 25
+      v_lr: 0.5
+      v_loss_layer: 27
+      v_weight_decay: 0.001
+      clamp_norm_factor: 4.0
+      kl_factor: 0.0625
+      mom2_update_weight: 15000
+      nullspace_threshold: 0.02
+      L2: 10.0
+      window_size: 50
+      overlap: 0
+  alphaedit_overtone:
+    upstream_ref: "AlphaEdit upstream hparams + Liu et al., ICML 2025 (arXiv:2502.00602 Eqs. 2-3)"
+    overtone_epsilon: 0.05
+    overtone_lambda: 0.1
+    overtone_filter_top_n: 10
+
+smoke_test:
+  dataset: "counterfact"
+  num_samples: 5
+  min_efficacy: 0.90
+  mandatory_pre_benchmark_gate: true
 
 causes:
   C1: "Residual Attractor Reversion"
@@ -44,6 +129,8 @@ eval:
   longform_max_tokens: 300
   cot_min_steps: 2
   cot_max_steps: 4
+  cot_requires_multihop_premise: true
+  negation_aware_ffr: true
   oracle_suppression_start_step: 10
   subject_reinjection_stride: 32
 

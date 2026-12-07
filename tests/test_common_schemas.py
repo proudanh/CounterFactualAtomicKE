@@ -142,4 +142,83 @@ def test_load_sprint_config() -> None:
     cfg = load_sprint_config(Path("configs/sprint_p1.yaml"))
     assert cfg["datasets"]["total_samples"] == 300
     assert cfg["datasets"]["kconf_threshold"] == 0.8
+    assert cfg["datasets"]["kconf_method"] == "track_sampling_accuracy"
+    assert cfg["datasets"]["mquake"]["target_count"] == 100
+    assert cfg["smoke_test"]["min_efficacy"] == 0.90
+    assert "alphaedit" in cfg["editors"]
+    assert "anyedit" in cfg["editors"]
+    assert "alphaedit_overtone" in cfg["editors"]
     assert cfg["gates"]["g0_locked"] is False
+
+
+def test_fact_record_mquake_multihop_and_token_prob_conf() -> None:
+    mh = FactRecord(
+        fact_id="mq_1",
+        source="mquake",
+        subject="Fernando Santos",
+        relation="P27",
+        prompt="Fernando Santos is a citizen of",
+        paraphrase_prompts=["What is the country of citizenship of Fernando Santos?"],
+        o_old="Portugal",
+        o_new="United Kingdom",
+        locality_prompt="The capital of France is",
+        locality_target="Paris",
+        k_conf_llama3=1.0,
+        k_conf_qwen25=0.8,
+        token_prob_conf_llama3=0.91,
+        token_prob_conf_qwen25=0.88,
+        multihop_question="Who is the head of state of the country where Fernando Santos holds citizenship?",
+        multihop_o_old="Marcelo Rebelo de Sousa",
+        multihop_o_new="Emmerson Mnangagwa",
+        num_hops=2,
+    )
+    assert FactRecord.from_dict(mh.to_dict()) == mh
+
+    with pytest.raises(ValueError, match="num_hops"):
+        FactRecord(
+            fact_id="mq_bad_hops",
+            source="mquake",
+            subject="A",
+            relation="P1",
+            prompt="A is",
+            paraphrase_prompts=[],
+            o_old="X",
+            o_new="Y",
+            locality_prompt="B is",
+            locality_target="Z",
+            multihop_question="Q?",
+            multihop_o_old="M_old",
+            multihop_o_new="M_new",
+            num_hops=1,
+        )
+
+    with pytest.raises(ValueError, match="multihop_o_old"):
+        FactRecord(
+            fact_id="mq_missing_ans",
+            source="mquake",
+            subject="A",
+            relation="P1",
+            prompt="A is",
+            paraphrase_prompts=[],
+            o_old="X",
+            o_new="Y",
+            locality_prompt="B is",
+            locality_target="Z",
+            multihop_question="Q?",
+            num_hops=2,
+        )
+
+    with pytest.raises(ValueError, match="token_prob_conf"):
+        FactRecord(
+            fact_id="bad_tpc",
+            source="counterfact",
+            subject="A",
+            relation="P1",
+            prompt="A is",
+            paraphrase_prompts=[],
+            o_old="X",
+            o_new="Y",
+            locality_prompt="B is",
+            locality_target="Z",
+            token_prob_conf_llama3=1.2,
+        )
