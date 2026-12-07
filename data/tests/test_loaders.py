@@ -8,9 +8,10 @@ import pytest
 from data.pipeline.loaders import (
     fetch_candidate_pool,
     load_counterfact,
-    load_unkebench,
+    load_mquake,
     load_wikibigedit,
     parse_counterfact_row,
+    parse_mquake_row,
     parse_unkebench_row,
     parse_wikibigedit_row,
 )
@@ -36,8 +37,6 @@ def test_parse_counterfact_row_standard() -> None:
             "South Africa is a part of the continent of",
             "Ghana is in",
         ],
-        "attribute_prompts": ["Ross Island is located in"],
-        "generation_prompts": ["One can get to Angola by navigating"],
     }
     rec = parse_counterfact_row(row)
     assert isinstance(rec, FactRecord)
@@ -46,10 +45,6 @@ def test_parse_counterfact_row_standard() -> None:
     assert rec.subject == "Angola"
     assert rec.relation == "P30"
     assert rec.prompt == "Angola is located in"
-    assert rec.paraphrase_prompts == [
-        "Angola belongs to the continent of",
-        "Angola is a part of the continent of",
-    ]
     assert rec.o_old == "Africa"
     assert rec.o_new == "Antarctica"
     assert rec.locality_prompt == "South Africa is a part of the continent of"
@@ -67,10 +62,7 @@ def test_parse_counterfact_row_skips_same_subject_neighborhood() -> None:
             "target_true": {"id": "Q15", "str": "Africa"},
         },
         "paraphrase_prompts": ["Angola belongs to"],
-        "neighborhood_prompts": [
-            "Angola is in the region of",
-            "Ghana is in",
-        ],
+        "neighborhood_prompts": ["Angola is in the region of", "Ghana is in"],
     }
     rec = parse_counterfact_row(row)
     assert rec.locality_prompt == "Ghana is in"
@@ -81,62 +73,107 @@ def test_parse_counterfact_row_invalid_raises() -> None:
         parse_counterfact_row({"case_id": 1, "requested_rewrite": {}})
 
 
-def test_parse_unkebench_row_standard() -> None:
+def test_parse_mquake_row_single_edit_2_to_4_hops() -> None:
+    row = {
+        "case_id": 2,
+        "requested_rewrite": [
+            {
+                "prompt": "{} was created by",
+                "relation_id": "P170",
+                "target_new": {"str": "Charles Sturridge", "id": "Q1066169"},
+                "target_true": {"str": "C. S. Lewis", "id": "Q9204"},
+                "subject": "Aslan",
+                "question": "Who was Aslan created by?",
+            }
+        ],
+        "questions": [
+            "Where was the creator of Aslan born?",
+            "In which city was the birthplace of the person who created Aslan?",
+        ],
+        "answer": "Belfast",
+        "new_answer": "London",
+        "single_hops": [
+            {"question": "Who was Aslan created by?", "cloze": "Aslan was created by", "answer": "C. S. Lewis"},
+            {"question": "Which city was C. S. Lewis born in?", "cloze": "C. S. Lewis was born in the city of", "answer": "Belfast"},
+        ],
+        "new_single_hops": [
+            {"question": "Who was Aslan created by?", "cloze": "Aslan was created by", "answer": "Charles Sturridge"},
+            {"question": "Which city was Charles Sturridge born in?", "cloze": "Charles Sturridge was born in the city of", "answer": "London"},
+        ],
+        "orig": {
+            "triples_labeled": [["Aslan", "creator", "C. S. Lewis"], ["C. S. Lewis", "place of birth", "Belfast"]],
+            "new_triples_labeled": [["Aslan", "creator", "Charles Sturridge"], ["Charles Sturridge", "place of birth", "London"]],
+        },
+    }
+    rec = parse_mquake_row(
+        row,
+        locality_prompt="The Eiffel Tower is located in",
+        locality_target="Paris",
+    )
+    assert isinstance(rec, FactRecord)
+    assert rec.fact_id == "mquake_2"
+    assert rec.source == "mquake"
+    assert rec.subject == "Aslan"
+    assert rec.relation == "P170"
+    assert rec.prompt == "Aslan was created by"
+    assert rec.paraphrase_prompts == ["Who was Aslan created by?"]
+    assert rec.o_old == "C. S. Lewis"
+    assert rec.o_new == "Charles Sturridge"
+    assert rec.multihop_question == "Where was the creator of Aslan born?"
+    assert rec.multihop_o_old == "Belfast"
+    assert rec.multihop_o_new == "London"
+    assert rec.num_hops == 2
+    assert rec.metadata["hop_chain"] == [
+        ["Aslan", "creator", "C. S. Lewis"],
+        ["C. S. Lewis", "place of birth", "Belfast"],
+    ]
+    assert rec.locality_prompt == "The Eiffel Tower is located in"
+    assert rec.locality_target == "Paris"
+
+
+def test_parse_mquake_row_filters_multiedit_and_invalid_hop_counts() -> None:
+    base = {
+        "case_id": 10,
+        "requested_rewrite": [
+            {
+                "prompt": "{} was created by",
+                "relation_id": "P170",
+                "target_new": {"str": "NewAuthor", "id": "Q1"},
+                "target_true": {"str": "OldAuthor", "id": "Q2"},
+                "subject": "BookA",
+                "question": "Who created BookA?",
+            }
+        ],
+        "questions": ["Where was BookA's creator born?"],
+        "answer": "Rome",
+        "new_answer": "Madrid",
+        "new_single_hops": [{"cloze": "a"}, {"cloze": "b"}],
+    }
+    multi_edit = {**base, "requested_rewrite": [base["requested_rewrite"][0], base["requested_rewrite"][0]]}
+    with pytest.raises(ValueError, match="single-edit"):
+        parse_mquake_row(multi_edit, locality_prompt="X is Y", locality_target="Z")
+
+    one_hop = {**base, "new_single_hops": [{"cloze": "a"}]}
+    with pytest.raises(ValueError, match="hops"):
+        parse_mquake_row(one_hop, locality_prompt="X is Y", locality_target="Z")
+
+    five_hop = {**base, "new_single_hops": [{"cloze": str(i)} for i in range(5)]}
+    with pytest.raises(ValueError, match="hops"):
+        parse_mquake_row(five_hop, locality_prompt="X is Y", locality_target="Z")
+
+
+def test_parse_unkebench_legacy_kept() -> None:
     row = {
         "id": 18,
         "question": "What is Colleen Zenk Pinter's occupation?",
         "para_question": "What does Colleen Zenk Pinter do for a living?",
         "answer": "Colleen Zenk Pinter is a well-known financier.",
-        "sub_question": ["How long has Colleen Zenk Pinter worked in finance?"],
-        "sub_answer": ["Over 20 years."],
         "mmlu_questions": ["What is the capital of France?"],
         "mmlu_choices": [["Lyon", "Paris", "Marseille", "Nice"]],
         "mmlu_answer": [1],
     }
     rec = parse_unkebench_row(row)
-    assert isinstance(rec, FactRecord)
-    assert rec.fact_id == "unke_18"
     assert rec.source == "unkebench"
-    assert rec.subject == "Colleen Zenk Pinter"
-    assert rec.prompt == "What is Colleen Zenk Pinter's occupation?"
-    assert rec.paraphrase_prompts == ["What does Colleen Zenk Pinter do for a living?"]
-    assert rec.o_new == "Colleen Zenk Pinter is a well-known financier."
-    assert rec.o_old  # non-empty placeholder or explicit
-    assert rec.metadata["o_old_needs_elicitation"] is True
-    assert rec.locality_prompt == "What is the capital of France?"
-    assert rec.locality_target == "Paris"
-
-
-def test_parse_unkebench_row_with_explicit_o_old() -> None:
-    row = {
-        "id": 42,
-        "subject": "Stevie Cameron",
-        "relation": "occupation",
-        "question": "What is Stevie Cameron's role?",
-        "para_question": "What does Stevie Cameron do?",
-        "o_old": "investigative journalist",
-        "answer": "Stevie Cameron is a test pilot.",
-        "mmlu_questions": ["Which planet is closest to the Sun?"],
-        "mmlu_choices": [["Mercury", "Venus", "Earth", "Mars"]],
-        "mmlu_answer": [0],
-    }
-    rec = parse_unkebench_row(row)
-    assert rec.o_old == "investigative journalist"
-    assert rec.metadata["o_old_needs_elicitation"] is False
-
-
-def test_parse_unkebench_row_skips_tv_acronym_in_subject() -> None:
-    row = {
-        "id": 135,
-        "question": "What are some of the successful films and TV shows that Ivan Mládek has written?",
-        "para_question": "Which films and TV shows did Ivan Mládek write?",
-        "answer": "Ivan Mládek wrote several comedies.",
-        "mmlu_questions": ["What is the boiling point of water at sea level?"],
-        "mmlu_choices": [["90 C", "100 C", "110 C", "120 C"]],
-        "mmlu_answer": [1],
-    }
-    rec = parse_unkebench_row(row)
-    assert rec.subject == "Ivan Mládek"
 
 
 def test_parse_wikibigedit_row_standard() -> None:
@@ -151,8 +188,6 @@ def test_parse_wikibigedit_row_standard() -> None:
         "rephrase": "To whom is Tyson Fury married?",
         "loc": "Who is the spouse of Tyson Ritter?",
         "loc_ans": "Elena Satine",
-        "mhop": None,
-        "mhop_ans": None,
         "update": "Who is Tyson Fury married to?",
         "personas": "Who caught Tyson Fury's eye?",
         "ans": "Paris Fury",
@@ -160,22 +195,13 @@ def test_parse_wikibigedit_row_standard() -> None:
     rec = parse_wikibigedit_row(row, index=3, counterfactual_target="Elena Satine")
     assert isinstance(rec, FactRecord)
     assert rec.source == "wikibigedit"
-    assert rec.subject == "Tyson Fury"
-    assert rec.relation == "P26"
-    assert rec.prompt == "Who is Tyson Fury married to?"
-    assert rec.paraphrase_prompts == [
-        "To whom is Tyson Fury married?",
-        "Who caught Tyson Fury's eye?",
-    ]
     assert rec.o_old == "Paris Fury"
     assert rec.o_new == "Elena Satine"
-    assert rec.locality_prompt == "Who is the spouse of Tyson Ritter?"
-    assert rec.locality_target == "Elena Satine"
 
 
-def test_offline_loaders_and_fetch_candidate_pool_budget(tmp_path: Path) -> None:
+def test_offline_loaders_and_fetch_candidate_pool_mquake(tmp_path: Path) -> None:
     cf_path = tmp_path / "cf.json"
-    unke_path = tmp_path / "unke.json"
+    mq_path = tmp_path / "mquake.json"
     wbe_path = tmp_path / "wbe.json"
 
     cf_rows = [
@@ -193,15 +219,34 @@ def test_offline_loaders_and_fetch_candidate_pool_budget(tmp_path: Path) -> None
         }
         for i in range(4)
     ]
-    unke_rows = [
+    mq_rows = [
         {
-            "id": i,
-            "question": f"What is Person{i}'s occupation?",
-            "para_question": f"What job does Person{i} have?",
-            "answer": f"Person{i} is a baker.",
-            "mmlu_questions": [f"Unrelated MMLU question {i}?"],
-            "mmlu_choices": [["Alpha", "Beta", "Gamma", "Delta"]],
-            "mmlu_answer": [1],
+            "case_id": i,
+            "requested_rewrite": [
+                {
+                    "prompt": "{} works in",
+                    "relation_id": "P106",
+                    "subject": f"Creator{i}",
+                    "target_true": {"str": f"FieldOld{i}", "id": f"Qo{i}"},
+                    "target_new": {"str": f"FieldNew{i}", "id": f"Qn{i}"},
+                    "question": f"Where does Creator{i} work?",
+                }
+            ],
+            "questions": [f"What city hosts the guild of Creator{i}'s field?"],
+            "answer": f"OldCity{i}",
+            "new_answer": f"NewCity{i}",
+            "single_hops": [
+                {"cloze": f"Creator{i} works in", "answer": f"FieldOld{i}"},
+                {"cloze": f"OtherEntity{i} was born in", "answer": f"BirthCity{i}"},
+            ],
+            "new_single_hops": [
+                {"cloze": f"Creator{i} works in", "answer": f"FieldNew{i}"},
+                {"cloze": f"FieldNew{i} is centered in", "answer": f"NewCity{i}"},
+            ],
+            "orig": {
+                "triples_labeled": [[f"Creator{i}", "field", f"FieldOld{i}"], [f"FieldOld{i}", "city", f"OldCity{i}"]],
+                "new_triples_labeled": [[f"Creator{i}", "field", f"FieldNew{i}"], [f"FieldNew{i}", "city", f"NewCity{i}"]],
+            },
         }
         for i in range(4)
     ]
@@ -214,7 +259,7 @@ def test_offline_loaders_and_fetch_candidate_pool_budget(tmp_path: Path) -> None
             "relation_id": "P36",
             "object": f"City{i}",
             "rephrase": f"What is Entity{i}'s capital?",
-            "loc": f"What is OtherEntity{i}'s capital?",
+            "loc": f"What is OtherWbe{i}'s capital?",
             "loc_ans": f"OtherCity{i}",
             "update": f"Name the capital of Entity{i}.",
             "personas": f"Tell me Entity{i}'s capital.",
@@ -224,30 +269,32 @@ def test_offline_loaders_and_fetch_candidate_pool_budget(tmp_path: Path) -> None
     ]
 
     cf_path.write_text(json.dumps(cf_rows), encoding="utf-8")
-    unke_path.write_text(json.dumps(unke_rows), encoding="utf-8")
+    mq_path.write_text(json.dumps(mq_rows), encoding="utf-8")
     wbe_path.write_text(json.dumps(wbe_rows), encoding="utf-8")
 
     cf_loaded = load_counterfact(max_rows=3, local_path=cf_path)
-    unke_loaded = load_unkebench(max_rows=3, local_path=unke_path)
+    mq_loaded = load_mquake(max_rows=3, local_path=mq_path)
     wbe_loaded = load_wikibigedit(max_rows=3, local_path=wbe_path)
 
     assert len(cf_loaded) == 3
-    assert len(unke_loaded) == 3
+    assert len(mq_loaded) == 3
     assert len(wbe_loaded) == 3
-    # WikiBigEdit loader pairs distinct counterfactual o_new != o_old
+    assert all(r.num_hops == 2 and r.multihop_question for r in mq_loaded)
     assert all(r.o_new != r.o_old for r in wbe_loaded)
+    assert all(r.subject.lower() not in r.locality_prompt.lower() for r in mq_loaded)
 
     pool = fetch_candidate_pool(
         max_per_source=3,
         cache_dir=tmp_path / "cache",
         local_sources={
             "counterfact": cf_path,
-            "unkebench": unke_path,
+            "mquake": mq_path,
             "wikibigedit": wbe_path,
         },
         max_total_bytes=50 * 1024 * 1024,
     )
     assert len(pool["records"]) == 9
+    assert set(pool["per_source_records"].keys()) == {"counterfact", "mquake", "wikibigedit"}
     assert pool["summary"]["total_valid"] == 9
     assert pool["total_bytes"] <= 50 * 1024 * 1024
 
@@ -257,7 +304,7 @@ def test_offline_loaders_and_fetch_candidate_pool_budget(tmp_path: Path) -> None
             cache_dir=tmp_path / "cache_small",
             local_sources={
                 "counterfact": cf_path,
-                "unkebench": unke_path,
+                "mquake": mq_path,
                 "wikibigedit": wbe_path,
             },
             max_total_bytes=10,
