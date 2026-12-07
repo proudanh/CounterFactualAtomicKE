@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "data/manifests/g0_dataset_lock.schema.json",
+  "title": "G0DatasetLockManifest",
+  "description": "SHA-256 locked dataset manifest schema for the P1 Factual Fallback Diagnostic Sprint (Gate G0).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "sprint_id",
+    "seed",
+    "kconf_threshold",
+    "total_count",
+    "source_counts",
+    "dataset_sha256",
+    "locked"
+  ],
+  "properties": {
+    "sprint_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "seed": {
+      "type": "integer",
+      "const": 42
+    },
+    "kconf_threshold": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "total_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "source_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["counterfact", "unkebench", "wikibigedit"],
+      "properties": {
+        "counterfact": { "type": "integer", "minimum": 0 },
+        "unkebench": { "type": "integer", "minimum": 0 },
+        "wikibigedit": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "dataset_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{64}$"
+    },
+    "locked": {
+      "type": "boolean"
+    }
+  }
+}
