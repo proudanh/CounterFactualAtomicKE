@@ -1,0 +1,10 @@
+[project]
+name = "p1-factual-fallback"
+version = "0.1.0"
+description = "10-Day Diagnostic Sprint for Factual Fallback in Long-Form & CoT Knowledge Editing (P1)"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests", "data/tests"]
+addopts = "-ra"

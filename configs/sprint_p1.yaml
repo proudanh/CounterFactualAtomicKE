@@ -1,0 +1,63 @@
+sprint_id: "p1-factual-fallback-10d"
+architecture: "paper-centric-living-latex"
+
+models:
+  llama3_8b:
+    hf_id: "meta-llama/Meta-Llama-3-8B-Instruct"
+    gated: true
+    approx_disk_gb: 16.1
+    edit_layers: [4, 5, 6, 7, 8]
+  qwen25_7b:
+    hf_id: "Qwen/Qwen2.5-7B-Instruct"
+    gated: false
+    approx_disk_gb: 15.2
+    edit_layers: [4, 5, 6, 7, 8]
+
+datasets:
+  counterfact:
+    source_id: "azhx/counterfact"
+    target_count: 100
+  unkebench:
+    source_id: "TrustedLLM/UnKE"
+    file_path: "data/final_data_v3.json"
+    target_count: 100
+  wikibigedit:
+    source_id: "lukasthede/WikiBigEdit"
+    target_count: 100
+  total_samples: 300
+  kconf_threshold: 0.8
+  seed: 42
+
+baselines:
+  - "alphaedit"
+  - "anyedit"
+  - "alphaedit_overtone"
+
+causes:
+  C1: "Residual Attractor Reversion"
+  C2: "Subject Attention Decay"
+  C3: "OVERTONE / HTO"
+  C4: "TRACK / Propagation Failure"
+
+eval:
+  longform_min_tokens: 150
+  longform_max_tokens: 300
+  cot_min_steps: 2
+  cot_max_steps: 4
+  oracle_suppression_start_step: 10
+  subject_reinjection_stride: 32
+
+hardware_bmtt:
+  host: "bmtt.iec"
+  gpu: "RTX 4080 16GB"
+  min_free_disk_gb: 20.0
+  min_free_vram_gb: 6.0
+  sequential_model_mode: true
+  save_deltas_only: true
+  cpu_offload_ram_gb: 64
+
+gates:
+  g0_locked: false
+  g2_go_criteria:
+    min_ffr_after_alphaedit_overtone: 0.15
+    min_oracle_relative_ffr_reduction: 0.40
