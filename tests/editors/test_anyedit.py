@@ -76,3 +76,23 @@ def test_anyedit_increases_longform_target_prob_on_tiny_qwen(
     revert_deltas(tiny_qwen, deltas)
     for name, param in tiny_qwen.named_parameters():
         assert torch.equal(param, orig_w[name])
+
+
+def test_chunk_target_tokens_supports_overlap_and_from_config() -> None:
+    from src.common.schemas import load_sprint_config
+
+    chunks = chunk_target_tokens([2, 10], [20, 21, 22, 23, 24], chunk_size=3, overlap=1)
+    assert chunks[0].target_chunk_ids == [20, 21, 22]
+    assert chunks[1].target_chunk_ids == [22, 23, 24]
+    assert chunks[1].prefix_ids == [2, 10, 20, 21]
+
+    cfg = load_sprint_config("configs/sprint_p1.yaml")
+    ed_llama = AnyEditEditor.from_config(cfg, "llama3_8b")
+    assert ed_llama.window_size == 40
+    assert ed_llama.overlap == 0
+    assert ed_llama.fact_token == "subject_last"
+
+    ed_qwen = AnyEditEditor.from_config(cfg, "qwen25_7b")
+    assert ed_qwen.window_size == 50
+    assert ed_qwen.overlap == 0
+    assert ed_qwen.fact_token == "last"

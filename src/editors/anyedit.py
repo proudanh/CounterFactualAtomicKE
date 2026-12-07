@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 
 from src.common.schemas import FactRecord
-from src.editors.alphaedit import AlphaEditEditor
+from src.editors.alphaedit import AlphaEditEditor, compute_null_space_projector
 
 
 @dataclass(frozen=True)
@@ -21,19 +21,25 @@ def chunk_target_tokens(
     prompt_ids: list[int],
     target_ids: list[int],
     chunk_size: int = 8,
+    overlap: int = 0,
 ) -> list[ChunkSpec]:
     """Decompose target sequence into sequential autoregressive anchor chunks."""
     if chunk_size <= 0:
         raise ValueError("chunk_size must be positive")
+    if overlap < 0 or overlap >= chunk_size:
+        raise ValueError(f"overlap must satisfy 0 <= overlap < chunk_size ({chunk_size}), got {overlap}")
     if not prompt_ids:
         raise ValueError("prompt_ids must be non-empty")
     if not target_ids:
         raise ValueError("target_ids must be non-empty")
 
+    stride = chunk_size - overlap
     chunks: list[ChunkSpec] = []
-    for start in range(0, len(target_ids), chunk_size):
+    start = 0
+    while start < len(target_ids):
+        end = min(len(target_ids), start + chunk_size)
         prefix = prompt_ids + target_ids[:start]
-        chunk_tokens = target_ids[start : start + chunk_size]
+        chunk_tokens = target_ids[start:end]
         chunks.append(
             ChunkSpec(
                 prefix_ids=prefix,
@@ -41,22 +47,35 @@ def chunk_target_tokens(
                 anchor_pos=len(prefix) - 1,
             )
         )
+        if end == len(target_ids):
+            break
+        start += stride
     return chunks
 
 
 class AnyEditEditor(AlphaEditEditor):
-    """Autoregressive chunked editor decomposing long-form targets across sequential chunks."""
+    """Autoregressive chunked editor (AnyEdit / AlphaEdit_ARE)."""
 
     method_name: str = "anyedit"
 
     def __init__(
         self,
         edit_layers: list[int],
-        chunk_size: int = 8,
+        chunk_size: int | None = None,
+        window_size: int = 40,
+        overlap: int = 0,
         num_steps: int = 20,
         lr: float = 0.2,
-        reg_lambda: float = 1e-2,
-        l2_reg: float = 1e-3,
+        reg_lambda: float | None = None,
+        l2_reg: float | None = None,
+        fact_token: str = "subject_last",
+        v_loss_layer: int | None = None,
+        v_weight_decay: float = 1e-3,
+        clamp_norm_factor: float | None = None,
+        kl_factor: float = 0.0625,
+        mom2_update_weight: float = 15000.0,
+        nullspace_threshold: float = 1e-5,
+        L2: float = 1e-2,
     ) -> None:
         super().__init__(
             edit_layers=edit_layers,
@@ -64,14 +83,45 @@ class AnyEditEditor(AlphaEditEditor):
             lr=lr,
             reg_lambda=reg_lambda,
             l2_reg=l2_reg,
+            fact_token=fact_token,
+            v_loss_layer=v_loss_layer,
+            v_weight_decay=v_weight_decay,
+            clamp_norm_factor=clamp_norm_factor,
+            kl_factor=kl_factor,
+            mom2_update_weight=mom2_update_weight,
+            nullspace_threshold=nullspace_threshold,
+            L2=L2,
         )
-        self.chunk_size = chunk_size
+        self.window_size = int(chunk_size if chunk_size is not None else window_size)
+        self.chunk_size = self.window_size
+        self.overlap = int(overlap)
+
+    @classmethod
+    def from_config(cls, config: dict[str, Any], model_key: str) -> AnyEditEditor:
+        """Construct AnyEditEditor from configs/sprint_p1.yaml upstream hparams."""
+        hp = config["editors"]["anyedit"][model_key]
+        return cls(
+            edit_layers=list(hp["layers"]),
+            window_size=int(hp["window_size"]),
+            overlap=int(hp["overlap"]),
+            num_steps=int(hp["v_num_grad_steps"]),
+            lr=float(hp["v_lr"]),
+            fact_token=str(hp["fact_token"]),
+            v_loss_layer=int(hp["v_loss_layer"]),
+            v_weight_decay=float(hp["v_weight_decay"]),
+            clamp_norm_factor=float(hp["clamp_norm_factor"]),
+            kl_factor=float(hp["kl_factor"]),
+            mom2_update_weight=float(hp["mom2_update_weight"]),
+            nullspace_threshold=float(hp["nullspace_threshold"]),
+            L2=float(hp["L2"]),
+        )
 
     def edit(
         self,
         model: nn.Module,
         tokenizer: Any,
         records: list[FactRecord],
+        preserved_prompts: list[str] | None = None,
         **kwargs: Any,
     ) -> dict[str, torch.Tensor]:
         if not records:
@@ -79,16 +129,30 @@ class AnyEditEditor(AlphaEditEditor):
 
         device = self.get_model_device(model)
         target_layer = self.edit_layers[-1]
+
+        k0_cache: dict[int, torch.Tensor] = {}
+        projectors: dict[int, torch.Tensor] | None = None
+        if preserved_prompts:
+            projectors = {}
+            for layer_idx in self.edit_layers:
+                k_0 = self.collect_preserved_keys(model, tokenizer, preserved_prompts, layer_idx)
+                k0_cache[layer_idx] = k_0
+                projectors[layer_idx] = compute_null_space_projector(
+                    k_0, null_threshold=self.nullspace_threshold, svd_rank=self.svd_rank
+                )
+
         orig_weights = {
             layer_idx: self.get_down_proj_module(model, layer_idx).weight.detach().clone()
             for layer_idx in self.edit_layers
         }
 
         try:
-            for rec in records:
+            for rec_idx, rec in enumerate(records):
                 p_ids = tokenizer.encode(rec.prompt, add_special_tokens=True)
                 t_ids = tokenizer.encode(rec.o_new, add_special_tokens=False)
-                chunks = chunk_target_tokens(p_ids, t_ids, chunk_size=self.chunk_size)
+                chunks = chunk_target_tokens(
+                    p_ids, t_ids, chunk_size=self.window_size, overlap=self.overlap
+                )
 
                 for chunk in chunks:
                     delta_v = self.optimize_value_residual(
@@ -98,9 +162,13 @@ class AnyEditEditor(AlphaEditEditor):
                         layer_idx=target_layer,
                         anchor_pos=chunk.anchor_pos,
                         loss_fn=self._compute_loss,
-                        num_steps=self.num_steps,
-                        lr=self.lr,
-                        l2_reg=self.l2_reg,
+                        num_steps=self.v_num_grad_steps,
+                        lr=self.v_lr,
+                        v_weight_decay=self.v_weight_decay,
+                        clamp_norm_factor=self.clamp_norm_factor,
+                        kl_factor=self.kl_factor,
+                        subject=rec.subject,
+                        tokenizer=tokenizer,
                     )
                     h_init = self._capture_layer_output_at_pos(
                         model,
@@ -113,9 +181,32 @@ class AnyEditEditor(AlphaEditEditor):
                         prompt_ids_list=[chunk.prefix_ids],
                         anchor_positions=[chunk.anchor_pos],
                         target_h_goals=[h_init + delta_v.float()],
-                        projectors=None,
+                        projectors=projectors,
                         restore_original=False,
                     )
+
+                # Accumulate edited record keys into null-space projector (AlphaEdit_ARE)
+                # so subsequent records do not overwrite previously edited facts.
+                if rec_idx + 1 < len(records):
+                    if projectors is None:
+                        projectors = {}
+                    for layer_idx in self.edit_layers:
+                        rec_keys = [
+                            self.capture_down_proj_keys(
+                                model,
+                                torch.tensor([c.prefix_ids], dtype=torch.long, device=device),
+                                layer_idx=layer_idx,
+                                positions=[c.anchor_pos],
+                            )
+                            for c in chunks
+                        ]
+                        new_k = torch.cat(rec_keys, dim=1)
+                        prev_k = k0_cache.get(layer_idx)
+                        combined = new_k if prev_k is None else torch.cat([prev_k, new_k], dim=1)
+                        k0_cache[layer_idx] = combined
+                        projectors[layer_idx] = compute_null_space_projector(
+                            combined, null_threshold=self.nullspace_threshold, svd_rank=self.svd_rank
+                        )
 
             total_deltas = {
                 self.down_proj_name(layer_idx): (

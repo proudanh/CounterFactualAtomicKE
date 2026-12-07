@@ -16,18 +16,7 @@ def compute_null_space_projector(
     svd_rank: int | None = None,
     is_covariance: bool = False,
 ) -> torch.Tensor:
-    """Compute orthogonal null-space projector P = I - U_0 U_0^T from K_0 K_0^T.
-
-    Args:
-        keys_or_cov: Either key matrix K_0 of shape (d_in, N_0) or covariance
-            matrix K_0 K_0^T of shape (d_in, d_in) when is_covariance=True.
-        null_threshold: Eigenvalue cutoff below which directions are treated as null.
-        svd_rank: Optional fixed rank for U_0 (overrides threshold when set).
-        is_covariance: Whether keys_or_cov is already K_0 K_0^T.
-
-    Returns:
-        Symmetric idempotent projector P of shape (d_in, d_in) in float32.
-    """
+    """Compute orthogonal null-space projector P = I - U_0 U_0^T from K_0 K_0^T."""
     mat = keys_or_cov.detach().float()
     if is_covariance:
         cov = 0.5 * (mat + mat.T)
@@ -60,11 +49,10 @@ def solve_null_space_update(
     projector: torch.Tensor | None = None,
     reg_lambda: float = 1e-2,
 ) -> torch.Tensor:
-    """Solve ΔW minimizing ||ΔW K_1 - R||_F^2 + λ||ΔW||_F^2 in row space of P.
+    """Solve ΔW minimizing ||ΔW K_1 - R||_F^2 + L2||ΔW||_F^2 in row space of P.
 
-    Uses the Woodbury identity on the (m x m) system when m is small:
-        ΔW = R (K_proj^T K_proj + λ I_m)^{-1} K_proj^T,  where K_proj = P K_1.
-    Because rows of ΔW lie in the row space of P, ΔW K_0 ≈ 0 holds exactly.
+    Uses the Woodbury identity on the (m x m) system:
+        ΔW = R (K_proj^T K_proj + L2 I_m)^{-1} K_proj^T,  where K_proj = P K_1.
     """
     k_f = k_mat.detach().float()
     r_f = residual.detach().float()
@@ -74,7 +62,6 @@ def solve_null_space_update(
     gram = k_proj.T @ k_proj + reg_lambda * torch.eye(
         m, device=k_proj.device, dtype=torch.float32
     )
-    # Solve gram @ X = k_proj.T -> X = (K_proj^T K_proj + λ I)^{-1} K_proj^T
     right = torch.linalg.solve(gram, k_proj.T)
     return r_f @ right
 
@@ -89,18 +76,65 @@ class AlphaEditEditor(BaseEditor):
         edit_layers: list[int],
         num_steps: int = 25,
         lr: float = 0.2,
-        reg_lambda: float = 1e-2,
-        l2_reg: float = 1e-3,
-        null_threshold: float = 1e-5,
+        reg_lambda: float | None = None,
+        l2_reg: float | None = None,
+        null_threshold: float | None = None,
         svd_rank: int | None = None,
+        fact_token: str = "subject_last",
+        v_loss_layer: int | None = None,
+        v_weight_decay: float = 1e-3,
+        clamp_norm_factor: float | None = None,
+        kl_factor: float = 0.0625,
+        mom2_adjustment: bool = True,
+        mom2_update_weight: float = 15000.0,
+        mom2_dataset: str = "wikipedia",
+        mom2_n_samples: int = 100000,
+        nullspace_threshold: float = 1e-5,
+        L2: float = 1e-2,
     ) -> None:
         super().__init__(edit_layers=edit_layers)
-        self.num_steps = num_steps
-        self.lr = lr
-        self.reg_lambda = reg_lambda
-        self.l2_reg = l2_reg
-        self.null_threshold = null_threshold
+        self.v_num_grad_steps = int(num_steps)
+        self.num_steps = self.v_num_grad_steps
+        self.v_lr = float(lr)
+        self.lr = self.v_lr
+        self.fact_token = fact_token
+        self.v_loss_layer = v_loss_layer
+        self.v_weight_decay = float(l2_reg if l2_reg is not None else v_weight_decay)
+        self.l2_reg = self.v_weight_decay
+        self.clamp_norm_factor = clamp_norm_factor
+        self.kl_factor = float(kl_factor)
+        self.mom2_adjustment = bool(mom2_adjustment)
+        self.mom2_update_weight = float(mom2_update_weight)
+        self.mom2_dataset = mom2_dataset
+        self.mom2_n_samples = int(mom2_n_samples)
+        self.nullspace_threshold = float(
+            null_threshold if null_threshold is not None else nullspace_threshold
+        )
+        self.null_threshold = self.nullspace_threshold
+        self.L2 = float(reg_lambda if reg_lambda is not None else L2)
+        self.reg_lambda = self.L2
         self.svd_rank = svd_rank
+
+    @classmethod
+    def from_config(cls, config: dict[str, Any], model_key: str) -> AlphaEditEditor:
+        """Construct AlphaEditEditor from configs/sprint_p1.yaml upstream hparams."""
+        hp = config["editors"]["alphaedit"][model_key]
+        return cls(
+            edit_layers=list(hp["layers"]),
+            num_steps=int(hp["v_num_grad_steps"]),
+            lr=float(hp["v_lr"]),
+            fact_token=str(hp["fact_token"]),
+            v_loss_layer=int(hp["v_loss_layer"]),
+            v_weight_decay=float(hp["v_weight_decay"]),
+            clamp_norm_factor=float(hp["clamp_norm_factor"]),
+            kl_factor=float(hp["kl_factor"]),
+            mom2_adjustment=bool(hp.get("mom2_adjustment", True)),
+            mom2_update_weight=float(hp["mom2_update_weight"]),
+            mom2_dataset=str(hp.get("mom2_dataset", "wikipedia")),
+            mom2_n_samples=int(hp.get("mom2_n_samples", 100000)),
+            nullspace_threshold=float(hp["nullspace_threshold"]),
+            L2=float(hp["L2"]),
+        )
 
     def _compute_loss(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
         return F.cross_entropy(logits.view(-1, logits.shape[-1]), targets.view(-1))
@@ -127,29 +161,6 @@ class AlphaEditEditor(BaseEditor):
             input_ids = torch.tensor([ids], dtype=torch.long, device=device)
             keys.append(cls.capture_down_proj_keys(model, input_ids, layer_idx=layer_idx))
         return torch.cat(keys, dim=1)
-
-    @classmethod
-    def _capture_layer_output_at_pos(
-        cls,
-        model: nn.Module,
-        input_ids: torch.Tensor,
-        layer_idx: int,
-        anchor_pos: int,
-    ) -> torch.Tensor:
-        layer_mod = model.model.layers[layer_idx]
-        captured: list[torch.Tensor] = []
-
-        def hook(_mod: nn.Module, _inp: tuple[torch.Tensor, ...], out: Any) -> None:
-            hs = out[0] if isinstance(out, tuple) else out
-            captured.append(hs[0, anchor_pos, :].detach().float())
-
-        handle = layer_mod.register_forward_hook(hook)
-        try:
-            with torch.no_grad():
-                model(input_ids=input_ids, use_cache=False)
-        finally:
-            handle.remove()
-        return captured[0]
 
     def _apply_layer_updates(
         self,
@@ -193,15 +204,18 @@ class AlphaEditEditor(BaseEditor):
                     k_mat=k_mat,
                     residual=r_mat,
                     projector=proj,
-                    reg_lambda=self.reg_lambda,
+                    reg_lambda=self.L2,
                 )
                 down_proj = self.get_down_proj_module(model, layer_idx)
                 with torch.no_grad():
-                    down_proj.weight.data.add_(dw.to(device=down_proj.weight.device, dtype=down_proj.weight.dtype))
+                    down_proj.weight.data.add_(
+                        dw.to(device=down_proj.weight.device, dtype=down_proj.weight.dtype)
+                    )
 
             deltas = {
                 self.down_proj_name(layer_idx): (
-                    self.get_down_proj_module(model, layer_idx).weight.detach() - orig_weights[layer_idx]
+                    self.get_down_proj_module(model, layer_idx).weight.detach()
+                    - orig_weights[layer_idx]
                 )
                 .cpu()
                 .contiguous()
@@ -241,7 +255,7 @@ class AlphaEditEditor(BaseEditor):
             for layer_idx in self.edit_layers:
                 k_0 = self.collect_preserved_keys(model, tokenizer, preserved_prompts, layer_idx)
                 projectors[layer_idx] = compute_null_space_projector(
-                    k_0, null_threshold=self.null_threshold, svd_rank=self.svd_rank
+                    k_0, null_threshold=self.nullspace_threshold, svd_rank=self.svd_rank
                 )
 
         prompt_ids_list: list[list[int]] = []
@@ -254,7 +268,12 @@ class AlphaEditEditor(BaseEditor):
             if not t_ids:
                 raise ValueError(f"Record {rec.fact_id} produced empty target tokens for o_new")
             a_pos = self.find_anchor_pos(
-                tokenizer, p_ids, rec.subject, max_edit_layer=target_layer, num_layers=num_layers
+                tokenizer,
+                p_ids,
+                rec.subject,
+                max_edit_layer=target_layer,
+                num_layers=num_layers,
+                fact_token=self.fact_token,
             )
             delta_v = self.optimize_value_residual(
                 model=model,
@@ -263,9 +282,13 @@ class AlphaEditEditor(BaseEditor):
                 layer_idx=target_layer,
                 anchor_pos=a_pos,
                 loss_fn=self._compute_loss,
-                num_steps=self.num_steps,
-                lr=self.lr,
-                l2_reg=self.l2_reg,
+                num_steps=self.v_num_grad_steps,
+                lr=self.v_lr,
+                v_weight_decay=self.v_weight_decay,
+                clamp_norm_factor=self.clamp_norm_factor,
+                kl_factor=self.kl_factor,
+                subject=rec.subject,
+                tokenizer=tokenizer,
             )
             h_init = self._capture_layer_output_at_pos(
                 model, torch.tensor([p_ids], dtype=torch.long, device=device), target_layer, a_pos

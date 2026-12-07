@@ -90,3 +90,55 @@ def test_alphaedit_increases_target_prob_and_preserves_null_space(
     revert_deltas(tiny_llama, deltas)
     for name, param in tiny_llama.named_parameters():
         assert torch.equal(param, orig_w[name])
+
+
+def test_alphaedit_from_config_loads_exact_upstream_hparams() -> None:
+    from src.common.schemas import load_sprint_config
+
+    cfg = load_sprint_config("configs/sprint_p1.yaml")
+    ed_llama = AlphaEditEditor.from_config(cfg, "llama3_8b")
+    assert ed_llama.edit_layers == [4, 5, 6, 7, 8]
+    assert ed_llama.fact_token == "subject_last"
+    assert ed_llama.v_loss_layer == 31
+    assert ed_llama.v_weight_decay == 0.5
+    assert ed_llama.clamp_norm_factor == 0.75
+    assert ed_llama.kl_factor == 0.0625
+    assert ed_llama.mom2_update_weight == 15000
+    assert ed_llama.nullspace_threshold == 0.02
+    assert ed_llama.L2 == 10.0
+
+    ed_qwen = AlphaEditEditor.from_config(cfg, "qwen25_7b")
+    assert ed_qwen.v_loss_layer == 27
+    assert ed_qwen.v_lr == 0.5
+    assert ed_qwen.v_weight_decay == 0.001
+    assert ed_qwen.clamp_norm_factor == 4.0
+    assert ed_qwen.L2 == 1.0
+
+
+def test_optimize_value_residual_respects_clamp_norm_and_kl_factor(
+    tiny_llama, tiny_tokenizer, sample_fact_records
+) -> None:
+    rec = sample_fact_records[0]
+    p_ids = tiny_tokenizer.encode(rec.prompt, add_special_tokens=True)
+    t_ids = tiny_tokenizer.encode(rec.o_new, add_special_tokens=False)
+    h_init = AlphaEditEditor._capture_layer_output_at_pos(
+        tiny_llama, torch.tensor([p_ids], dtype=torch.long), layer_idx=1, anchor_pos=len(p_ids) - 1
+    )
+    clamp = 0.5
+    delta = AlphaEditEditor.optimize_value_residual(
+        model=tiny_llama,
+        prompt_ids=p_ids,
+        target_ids=t_ids,
+        layer_idx=1,
+        anchor_pos=len(p_ids) - 1,
+        loss_fn=lambda logits, tgts: F.cross_entropy(logits.view(-1, logits.shape[-1]), tgts.view(-1)),
+        num_steps=20,
+        lr=0.5,
+        v_weight_decay=0.1,
+        clamp_norm_factor=clamp,
+        kl_factor=0.0625,
+        subject=rec.subject,
+        tokenizer=tiny_tokenizer,
+    )
+    max_allowed = clamp * h_init.norm().item() + 1e-4
+    assert delta.norm().item() <= max_allowed

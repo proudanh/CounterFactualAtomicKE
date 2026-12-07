@@ -6,6 +6,7 @@ from typing import Any
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from src.common.schemas import FactRecord
 
@@ -59,15 +60,19 @@ class BaseEditor(ABC):
         subject: str,
         max_edit_layer: int,
         num_layers: int,
+        fact_token: str = "subject_last",
     ) -> int:
         """Select token position for MLP value optimization.
 
-        Uses the last subject token when later attention layers exist to route
-        the update to the prompt end; falls back to the final prompt token when
-        editing the terminal decoder layer.
+        Supports upstream ``fact_token`` in {"subject_last", "last"}.
+        When editing the terminal decoder layer (no later attention layers),
+        falls back to the final prompt token so gradients reach target logits.
         """
+        if fact_token not in {"subject_last", "last"}:
+            raise ValueError(f"Unsupported fact_token '{fact_token}'")
+
         last_prompt_pos = max(0, len(prompt_ids) - 1)
-        if max_edit_layer >= num_layers - 1 or not subject.strip():
+        if fact_token == "last" or max_edit_layer >= num_layers - 1 or not subject.strip():
             return last_prompt_pos
 
         subj_ids = tokenizer.encode(subject, add_special_tokens=False)
@@ -95,11 +100,11 @@ class BaseEditor(ABC):
         captured: list[torch.Tensor] = []
 
         def pre_hook(_mod: nn.Module, inp: tuple[torch.Tensor, ...]) -> None:
-            act = inp[0].detach()  # (B, T, d_in)
+            act = inp[0].detach()
             if positions is None:
                 captured.append(act.reshape(-1, act.shape[-1]).T)
             else:
-                sel = act[0, positions, :]  # (len(positions), d_in)
+                sel = act[0, positions, :]
                 captured.append(sel.T)
 
         handle = down_proj.register_forward_pre_hook(pre_hook)
@@ -114,6 +119,29 @@ class BaseEditor(ABC):
         return torch.cat(captured, dim=1)
 
     @classmethod
+    def _capture_layer_output_at_pos(
+        cls,
+        model: nn.Module,
+        input_ids: torch.Tensor,
+        layer_idx: int,
+        anchor_pos: int,
+    ) -> torch.Tensor:
+        layer_mod = model.model.layers[layer_idx]
+        captured: list[torch.Tensor] = []
+
+        def hook(_mod: nn.Module, _inp: tuple[torch.Tensor, ...], out: Any) -> None:
+            hs = out[0] if isinstance(out, tuple) else out
+            captured.append(hs[0, anchor_pos, :].detach().float())
+
+        handle = layer_mod.register_forward_hook(hook)
+        try:
+            with torch.no_grad():
+                model(input_ids=input_ids, use_cache=False)
+        finally:
+            handle.remove()
+        return captured[0]
+
+    @classmethod
     def optimize_value_residual(
         cls,
         model: nn.Module,
@@ -122,22 +150,59 @@ class BaseEditor(ABC):
         layer_idx: int,
         anchor_pos: int,
         loss_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
-        num_steps: int = 20,
+        num_steps: int = 25,
         lr: float = 0.2,
-        l2_reg: float = 1e-3,
+        l2_reg: float | None = None,
+        v_weight_decay: float = 1e-3,
+        clamp_norm_factor: float | None = None,
+        kl_factor: float = 0.0,
+        subject: str = "",
+        tokenizer: Any = None,
     ) -> torch.Tensor:
-        """Optimize residual δ added to down_proj output at (layer_idx, anchor_pos)."""
+        """Optimize residual δ added to down_proj output at (layer_idx, anchor_pos).
+
+        Mirrors upstream ROME/MEMIT/AlphaEdit ``compute_z`` with ``v_weight_decay``,
+        ``clamp_norm_factor`` norm clipping against ``||z_init||``, and ``kl_factor``
+        KL preservation on the essence prompt ``f"{subject} is a"``.
+        """
         if not target_ids:
             raise ValueError("target_ids must be non-empty")
 
+        weight_decay = float(l2_reg if l2_reg is not None else v_weight_decay)
         device = cls.get_model_device(model)
+        num_layers = cls.get_num_layers(model)
         down_proj = cls.get_down_proj_module(model, layer_idx)
         hidden_size = down_proj.out_features
 
         full_ids = torch.tensor([prompt_ids + target_ids], dtype=torch.long, device=device)
+        prompt_tensor = torch.tensor([prompt_ids], dtype=torch.long, device=device)
         target_tensor = torch.tensor([target_ids], dtype=torch.long, device=device)
         pred_start = len(prompt_ids) - 1
         pred_end = pred_start + len(target_ids)
+
+        target_init = cls._capture_layer_output_at_pos(
+            model, prompt_tensor, layer_idx=layer_idx, anchor_pos=anchor_pos
+        )
+        init_norm_sq = target_init.pow(2).sum().clamp(min=1e-6)
+
+        essence_tensor: torch.Tensor | None = None
+        essence_anchor: int = 0
+        ref_kl_log_probs: torch.Tensor | None = None
+        if kl_factor > 0.0 and subject.strip() and tokenizer is not None:
+            essence_ids = tokenizer.encode(f"{subject} is a", add_special_tokens=True)
+            if essence_ids:
+                essence_tensor = torch.tensor([essence_ids], dtype=torch.long, device=device)
+                essence_anchor = cls.find_anchor_pos(
+                    tokenizer,
+                    essence_ids,
+                    subject,
+                    max_edit_layer=layer_idx,
+                    num_layers=num_layers,
+                    fact_token="subject_last",
+                )
+                with torch.no_grad():
+                    ref_logits = model(input_ids=essence_tensor, use_cache=False).logits[:, -1, :]
+                    ref_kl_log_probs = F.log_softmax(ref_logits.float(), dim=-1).detach()
 
         delta = torch.zeros(hidden_size, dtype=torch.float32, device=device, requires_grad=True)
         optimizer = torch.optim.Adam([delta], lr=lr)
@@ -146,20 +211,44 @@ class BaseEditor(ABC):
         for p in model.parameters():
             p.requires_grad_(False)
 
+        active_pos = [anchor_pos]
+
         def hook_fn(_mod: nn.Module, _inp: tuple[torch.Tensor, ...], out: torch.Tensor) -> torch.Tensor:
             patched = out.clone()
-            patched[:, anchor_pos, :] = patched[:, anchor_pos, :] + delta.to(out.dtype)
+            pos = active_pos[0]
+            patched[:, pos, :] = patched[:, pos, :] + delta.to(out.dtype)
             return patched
 
         handle = down_proj.register_forward_hook(hook_fn)
         try:
             for _ in range(num_steps):
                 optimizer.zero_grad()
+                active_pos[0] = anchor_pos
                 logits = model(input_ids=full_ids, use_cache=False).logits
                 target_logits = logits[:, pred_start:pred_end, :]
-                loss = loss_fn(target_logits.float(), target_tensor) + l2_reg * delta.pow(2).sum()
+                nll_loss = loss_fn(target_logits.float(), target_tensor)
+
+                wd_loss = weight_decay * delta.pow(2).sum() / init_norm_sq
+                loss = nll_loss + wd_loss
+
+                if essence_tensor is not None and ref_kl_log_probs is not None:
+                    active_pos[0] = essence_anchor
+                    kl_logits = model(input_ids=essence_tensor, use_cache=False).logits[:, -1, :]
+                    cur_kl_log_probs = F.log_softmax(kl_logits.float(), dim=-1)
+                    kl_loss = kl_factor * F.kl_div(
+                        cur_kl_log_probs, ref_kl_log_probs, log_target=True, reduction="batchmean"
+                    )
+                    loss = loss + kl_loss
+
                 loss.backward()
                 optimizer.step()
+
+                if clamp_norm_factor is not None:
+                    with torch.no_grad():
+                        max_norm = float(clamp_norm_factor) * target_init.norm()
+                        cur_norm = delta.norm()
+                        if cur_norm > max_norm and cur_norm > 0:
+                            delta.mul_(max_norm / cur_norm)
         finally:
             handle.remove()
             for p, req in zip(model.parameters(), saved_req_grad):
