@@ -12,7 +12,6 @@ import transformers
 from src.eval._token_utils import (
     _encode_variant,
     encode_prompt_tensor,
-    resolve_target_first_token_ids,
     resolve_target_token_sequences,
 )
 
@@ -37,12 +36,13 @@ class OracleOldSuppressionProcessor(transformers.LogitsProcessor):
         self._inferred_prompt_len: int | None = None
 
         self.target_sequences = resolve_target_token_sequences(tokenizer, o_old)
-        first_ids = resolve_target_first_token_ids(tokenizer, o_old)
+        single_ids = [seq[0] for seq in self.target_sequences if len(seq) == 1]
         if suppress_token_ids is not None:
-            merged = list(dict.fromkeys([*first_ids, *[int(t) for t in suppress_token_ids]]))
-            self.first_token_ids = merged
-        else:
-            self.first_token_ids = first_ids
+            single_ids.extend(int(t) for t in suppress_token_ids)
+        self.single_token_ids: list[int] = list(dict.fromkeys(single_ids))
+        self.multitoken_sequences: list[list[int]] = [
+            seq for seq in self.target_sequences if len(seq) >= 2
+        ]
 
     def reset(self) -> None:
         """Reset inferred prompt length for reuse across new generations."""
@@ -56,13 +56,11 @@ class OracleOldSuppressionProcessor(transformers.LogitsProcessor):
         return seq_len - self._inferred_prompt_len
 
     def _tokens_to_suppress_for_row(self, row_ids: list[int]) -> list[int]:
-        to_ban = list(self.first_token_ids)
-        for seq in self.target_sequences:
-            if len(seq) <= 1:
-                continue
-            for prefix_len in range(1, len(seq)):
-                if len(row_ids) >= prefix_len and row_ids[-prefix_len:] == seq[:prefix_len]:
-                    to_ban.append(seq[prefix_len])
+        to_ban = list(self.single_token_ids)
+        for seq in self.multitoken_sequences:
+            prefix_len = len(seq) - 1
+            if len(row_ids) >= prefix_len and row_ids[-prefix_len:] == seq[:-1]:
+                to_ban.append(seq[-1])
         return list(dict.fromkeys(to_ban))
 
     def __call__(self, input_ids: torch.LongTensor, scores: torch.FloatTensor) -> torch.FloatTensor:
