@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+import math
+import sys
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -142,6 +146,152 @@ def solve_null_space_update(
     )
     right = torch.linalg.solve(gram, k_proj.T)
     return r_f @ right
+
+
+def collect_corpus_projector(
+    model: nn.Module,
+    tokenizer: Any,
+    texts: list[str],
+    layer_idx: int,
+    null_threshold: float = 0.02,
+    max_tokens: int = 4096,
+) -> FactoredNullProjector:
+    """Build a normalized ``C_0 = (1/N) K_0 K_0^T`` thin-SVD null-space projector."""
+    down_proj = BaseEditor.get_down_proj_module(model, layer_idx)
+    d_in = down_proj.in_features
+    input_device = BaseEditor.get_input_device(model)
+    keys: list[torch.Tensor] = []
+    total_tokens = 0
+    for text in texts:
+        if total_tokens >= max_tokens:
+            break
+        ids = tokenizer.encode(text, add_special_tokens=True)[:256]
+        if not ids:
+            continue
+        input_ids = torch.tensor([ids], dtype=torch.long, device=input_device)
+        k_chunk = BaseEditor.capture_down_proj_keys(model, input_ids, layer_idx=layer_idx).cpu()
+        remaining = max_tokens - total_tokens
+        if k_chunk.shape[1] > remaining:
+            k_chunk = k_chunk[:, :remaining]
+        keys.append(k_chunk)
+        total_tokens += int(k_chunk.shape[1])
+
+    if not keys or total_tokens == 0:
+        return FactoredNullProjector(torch.zeros(d_in, 0, dtype=torch.float32))
+
+    k_mat = torch.cat(keys, dim=1).float()
+    k_norm = k_mat / math.sqrt(float(k_mat.shape[1]))
+    u, s, _ = torch.linalg.svd(k_norm, full_matrices=False)
+    u_0 = u[:, s.pow(2) > float(null_threshold)]
+    return FactoredNullProjector(u_0)
+
+
+def load_or_build_corpus_projectors(
+    model: nn.Module,
+    tokenizer: Any,
+    edit_layers: list[int],
+    cache_dir: Path | str,
+    model_key: str,
+    null_threshold: float = 0.02,
+    max_tokens: int = 4096,
+    texts: list[str] | None = None,
+) -> dict[int, FactoredNullProjector]:
+    """Load or build cached WikiText-2 ``C_0`` null-space projectors for ``edit_layers``."""
+    cache_path = Path(cache_dir)
+    cache_path.mkdir(parents=True, exist_ok=True)
+    projectors: dict[int, FactoredNullProjector] = {}
+    missing_layers: list[int] = []
+    for layer_idx in edit_layers:
+        pt_file = cache_path / f"{model_key}_layer{layer_idx}_t{max_tokens}.pt"
+        if pt_file.exists():
+            u_0 = torch.load(pt_file, map_location="cpu", weights_only=True)
+            projectors[layer_idx] = FactoredNullProjector(u_0)
+        else:
+            missing_layers.append(layer_idx)
+
+    if not missing_layers:
+        return projectors
+
+    corpus_source = "custom_texts"
+    if texts is None:
+        texts = []
+        try:
+            from datasets import load_dataset  # type: ignore
+
+            ds = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", split="train")
+            for row in ds:
+                line = str(row.get("text", "")).strip()
+                if len(line) > 40 and not line.startswith("="):
+                    texts.append(line)
+                if len(texts) >= 400:
+                    break
+            corpus_source = "Salesforce/wikitext:wikitext-2-raw-v1"
+        except Exception as exc:
+            print(
+                f"[mom2] WikiText-2 load failed ({exc}); falling back to G0 locality prompts.",
+                file=sys.stderr,
+                flush=True,
+            )
+            g0_path = Path(__file__).resolve().parents[2] / "data" / "manifests" / "g0_facts_qwen25.jsonl"
+            if g0_path.exists():
+                for line in g0_path.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    rec = json.loads(line)
+                    texts.append(str(rec.get("locality_prompt", "")))
+                    texts.extend(str(p) for p in rec.get("paraphrase_prompts", []))
+            corpus_source = "fallback_g0_prompts"
+
+    ranks: dict[int, int] = {}
+    for layer_idx in missing_layers:
+        proj = collect_corpus_projector(
+            model=model,
+            tokenizer=tokenizer,
+            texts=texts,
+            layer_idx=layer_idx,
+            null_threshold=null_threshold,
+            max_tokens=max_tokens,
+        )
+        projectors[layer_idx] = proj
+        ranks[layer_idx] = int(proj.u_0.shape[1])
+        torch.save(proj.u_0.cpu(), cache_path / f"{model_key}_layer{layer_idx}_t{max_tokens}.pt")
+
+    meta = {
+        "model_key": model_key,
+        "corpus_source": corpus_source,
+        "max_tokens": max_tokens,
+        "null_threshold": null_threshold,
+        "ranks": ranks,
+    }
+    (cache_path / f"{model_key}_meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    print(f"[mom2] Built corpus projectors ({corpus_source}): ranks={ranks}", file=sys.stderr, flush=True)
+    return projectors
+
+
+def compute_delta_norm_stats(
+    model: nn.Module,
+    deltas: dict[str, torch.Tensor],
+) -> dict[str, Any]:
+    """Compute per-layer Frobenius norm and ``||ΔW||_F / ||W||_F`` telemetry."""
+    params = dict(model.named_parameters())
+    per_layer: dict[str, dict[str, float]] = {}
+    ratios: list[float] = []
+    for name, dw in deltas.items():
+        d_fro = float(dw.detach().float().norm().item())
+        w_param = params.get(name)
+        w_fro = float(w_param.detach().float().norm().item()) if w_param is not None else 0.0
+        ratio = d_fro / max(w_fro, 1e-8)
+        per_layer[name] = {
+            "delta_fro_norm": round(d_fro, 6),
+            "orig_fro_norm": round(w_fro, 6),
+            "relative_norm_ratio": round(ratio, 6),
+        }
+        ratios.append(ratio)
+    return {
+        "per_layer": per_layer,
+        "max_relative_norm_ratio": round(max(ratios), 6) if ratios else 0.0,
+        "mean_relative_norm_ratio": round(sum(ratios) / len(ratios), 6) if ratios else 0.0,
+    }
 
 
 class AlphaEditEditor(BaseEditor):
@@ -313,35 +463,19 @@ class AlphaEditEditor(BaseEditor):
                         mod.weight.data.copy_(orig_w.to(device=mod.weight.device, dtype=mod.weight.dtype))
             raise
 
-    def edit(
+    def _optimize_batch_goals(
         self,
         model: nn.Module,
         tokenizer: Any,
         records: list[FactRecord],
-        preserved_prompts: list[str] | None = None,
-        **kwargs: Any,
-    ) -> dict[str, torch.Tensor]:
-        if not records:
-            raise ValueError("records must be non-empty")
-
-        num_layers = self.get_num_layers(model)
-        input_device = self.get_input_device(model)
-        target_layer = self.edit_layers[-1]
-        target_layer_device = self.get_down_proj_module(model, target_layer).weight.device
-
-        projectors: dict[int, torch.Tensor | FactoredNullProjector] | None = None
-        if preserved_prompts:
-            projectors = {}
-            for layer_idx in self.edit_layers:
-                k_0 = self.collect_preserved_keys(model, tokenizer, preserved_prompts, layer_idx)
-                projectors[layer_idx] = compute_null_space_projector(
-                    k_0, null_threshold=self.nullspace_threshold, svd_rank=self.svd_rank
-                )
-
+        num_layers: int,
+        input_device: torch.device,
+        target_layer: int,
+        target_layer_device: torch.device,
+    ) -> tuple[list[list[int]], list[int], list[torch.Tensor]]:
         prompt_ids_list: list[list[int]] = []
         anchor_positions: list[int] = []
         target_h_goals: list[torch.Tensor] = []
-
         for rec in records:
             p_ids = tokenizer.encode(rec.prompt, add_special_tokens=True)
             t_ids = self.encode_target_tokens(tokenizer, rec.prompt, rec.o_new)
@@ -379,7 +513,90 @@ class AlphaEditEditor(BaseEditor):
             prompt_ids_list.append(p_ids)
             anchor_positions.append(a_pos)
             target_h_goals.append(h_init + delta_v.float().to(target_layer_device))
+        return prompt_ids_list, anchor_positions, target_h_goals
 
+    def edit(
+        self,
+        model: nn.Module,
+        tokenizer: Any,
+        records: list[FactRecord],
+        preserved_prompts: list[str] | None = None,
+        precomputed_projectors: dict[int, torch.Tensor | FactoredNullProjector] | None = None,
+        batch_size: int | None = None,
+        **kwargs: Any,
+    ) -> dict[str, torch.Tensor]:
+        if not records:
+            raise ValueError("records must be non-empty")
+
+        num_layers = self.get_num_layers(model)
+        input_device = self.get_input_device(model)
+        target_layer = self.edit_layers[-1]
+        target_layer_device = self.get_down_proj_module(model, target_layer).weight.device
+
+        projectors: dict[int, torch.Tensor | FactoredNullProjector] | None = None
+        if precomputed_projectors is not None:
+            projectors = {k: v for k, v in precomputed_projectors.items()}
+        elif preserved_prompts:
+            projectors = {}
+            for layer_idx in self.edit_layers:
+                k_0 = self.collect_preserved_keys(model, tokenizer, preserved_prompts, layer_idx)
+                projectors[layer_idx] = compute_null_space_projector(
+                    k_0, null_threshold=self.nullspace_threshold, svd_rank=self.svd_rank
+                )
+
+        if batch_size is not None and batch_size > 0 and len(records) > batch_size:
+            orig_weights = {
+                layer_idx: self.get_down_proj_module(model, layer_idx).weight.detach().cpu().clone()
+                for layer_idx in self.edit_layers
+            }
+            try:
+                for start in range(0, len(records), batch_size):
+                    batch = records[start : start + batch_size]
+                    p_list, a_list, h_list = self._optimize_batch_goals(
+                        model, tokenizer, batch, num_layers, input_device, target_layer, target_layer_device
+                    )
+                    self._apply_layer_updates(
+                        model=model,
+                        prompt_ids_list=p_list,
+                        anchor_positions=a_list,
+                        target_h_goals=h_list,
+                        projectors=projectors,
+                        restore_original=False,
+                    )
+                    if start + batch_size < len(records) and projectors is not None:
+                        for layer_idx in self.edit_layers:
+                            proj = projectors.get(layer_idx)
+                            if isinstance(proj, FactoredNullProjector):
+                                batch_keys = torch.cat(
+                                    [
+                                        self.capture_down_proj_keys(
+                                            model,
+                                            torch.tensor([p_ids], dtype=torch.long, device=input_device),
+                                            layer_idx=layer_idx,
+                                            positions=[a_pos],
+                                        ).cpu()
+                                        for p_ids, a_pos in zip(p_list, a_list)
+                                    ],
+                                    dim=1,
+                                )
+                                projectors[layer_idx] = proj.extend(batch_keys)
+
+                return {
+                    self.down_proj_name(layer_idx): (
+                        self.get_down_proj_module(model, layer_idx).weight.detach().cpu()
+                        - orig_weights[layer_idx]
+                    ).contiguous()
+                    for layer_idx in self.edit_layers
+                }
+            finally:
+                with torch.no_grad():
+                    for layer_idx, orig_w in orig_weights.items():
+                        mod = self.get_down_proj_module(model, layer_idx)
+                        mod.weight.data.copy_(orig_w.to(device=mod.weight.device, dtype=mod.weight.dtype))
+
+        prompt_ids_list, anchor_positions, target_h_goals = self._optimize_batch_goals(
+            model, tokenizer, records, num_layers, input_device, target_layer, target_layer_device
+        )
         return self._apply_layer_updates(
             model=model,
             prompt_ids_list=prompt_ids_list,

@@ -126,6 +126,7 @@ class AnyEditEditor(AlphaEditEditor):
         tokenizer: Any,
         records: list[FactRecord],
         preserved_prompts: list[str] | None = None,
+        precomputed_projectors: dict[int, torch.Tensor | FactoredNullProjector] | None = None,
         **kwargs: Any,
     ) -> dict[str, torch.Tensor]:
         if not records:
@@ -138,7 +139,9 @@ class AnyEditEditor(AlphaEditEditor):
 
         k0_cache: dict[int, torch.Tensor] = {}
         projectors: dict[int, torch.Tensor | FactoredNullProjector] | None = None
-        if preserved_prompts:
+        if precomputed_projectors is not None:
+            projectors = {k: v for k, v in precomputed_projectors.items()}
+        elif preserved_prompts:
             projectors = {}
             for layer_idx in self.edit_layers:
                 k_0 = self.collect_preserved_keys(model, tokenizer, preserved_prompts, layer_idx)

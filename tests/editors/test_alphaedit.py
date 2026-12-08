@@ -239,3 +239,50 @@ def test_find_anchor_pos_handles_mid_sentence_bpe_leading_space() -> None:
         tok, prompt_ids, "Shanghai", max_edit_layer=2, num_layers=10, fact_token="subject_last"
     )
     assert pos == 2
+
+
+def test_corpus_projector_norm_stats_and_batch_sequential(
+    tmp_path: Path, tiny_qwen, tiny_tokenizer, sample_fact_records
+) -> None:
+    from src.editors.alphaedit import (
+        AlphaEditEditor,
+        FactoredNullProjector,
+        compute_delta_norm_stats,
+        load_or_build_corpus_projectors,
+    )
+
+    p0 = load_or_build_corpus_projectors(
+        model=tiny_qwen,
+        tokenizer=tiny_tokenizer,
+        edit_layers=[0, 1],
+        cache_dir=tmp_path / "cov",
+        model_key="tiny_qwen",
+        null_threshold=1e-4,
+        max_tokens=32,
+        texts=["Paris is the capital of France.", "Tokyo is in Japan."],
+    )
+    assert set(p0.keys()) == {0, 1}
+    assert isinstance(p0[0], FactoredNullProjector)
+    # Second call hits disk cache cleanly
+    p0_cached = load_or_build_corpus_projectors(
+        model=tiny_qwen,
+        tokenizer=tiny_tokenizer,
+        edit_layers=[0, 1],
+        cache_dir=tmp_path / "cov",
+        model_key="tiny_qwen",
+        null_threshold=1e-4,
+        max_tokens=32,
+    )
+    assert torch.allclose(p0[0].u_0, p0_cached[0].u_0)
+
+    editor = AlphaEditEditor([0, 1], num_steps=4, lr=0.1, L2=1e-3, nullspace_threshold=1e-4)
+    deltas = editor.edit(
+        tiny_qwen,
+        tiny_tokenizer,
+        sample_fact_records[:3],
+        precomputed_projectors=p0,
+        batch_size=2,
+    )
+    stats = compute_delta_norm_stats(tiny_qwen, deltas)
+    assert stats["max_relative_norm_ratio"] > 0.0
+    assert len(stats["per_layer"]) == 2

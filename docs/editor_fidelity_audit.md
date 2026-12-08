@@ -18,7 +18,7 @@ This document maps every target layer, module path, loss formulation, and hyperp
 | Value weight decay | `0.5` / `0.001` | `v_weight_decay` | Normalized `v_weight_decay * ||δ||^2 / ||z_init||^2` in `optimize_value_residual` |
 | Norm clamp factor | `0.75` / `4.0` | `clamp_norm_factor` | Clamps `||δ|| <= clamp_norm_factor * ||z_init||` after each Adam step |
 | Essence KL factor | `0.0625` / `0.0625` | `kl_factor` | Forward KL on `f"{subject} is a"` in `optimize_value_residual` |
-| Covariance & nullspace | `mom2_update_weight=15000`, `nullspace_threshold=0.02`, `wikipedia` (`100000`) | `mom2_*`, `nullspace_threshold` | `compute_null_space_projector` (`P = I - U_0 U_0^T`) |
+| Covariance & nullspace | `mom2_update_weight=15000`, `nullspace_threshold=0.02`, `wikipedia` (`100000`) | `mom2_*`, `nullspace_threshold` | `load_or_build_corpus_projectors` (cached WikiText-2 `C_0 = (1/N) K_0 K_0^T`, `4096` tokens, thin SVD) + `compute_delta_norm_stats` telemetry |
 | Ridge regularization | `10.0` / `1.0` | `L2` | `solve_null_space_update` (`R (K_proj^T K_proj + L2 I)^{-1} K_proj^T`) |
 
 ## 2. `AnyEditEditor` (`src/editors/anyedit.py`)
