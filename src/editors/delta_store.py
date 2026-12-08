@@ -92,7 +92,7 @@ def apply_deltas(
     with torch.no_grad():
         for name, delta in deltas.items():
             param = named_params[name]
-            orig_clone = param.detach().clone()
+            orig_clone = param.detach().cpu().clone()
             originals[name] = orig_clone
             if name not in model_cache:
                 model_cache[name] = orig_clone

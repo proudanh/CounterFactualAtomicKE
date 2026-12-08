@@ -207,11 +207,10 @@ class AlphaEditEditor(BaseEditor):
         layer_idx: int,
     ) -> torch.Tensor:
         """Collect preserved key vectors K_0 (d_in, N_0) from down_proj inputs."""
-        layer_device = cls.get_down_proj_module(model, layer_idx).weight.device
         if not preserved_prompts:
             down_proj = cls.get_down_proj_module(model, layer_idx)
             return torch.zeros(
-                down_proj.in_features, 0, device=layer_device, dtype=torch.float32
+                down_proj.in_features, 0, device="cpu", dtype=torch.float32
             )
 
         input_device = cls.get_input_device(model)
@@ -219,7 +218,7 @@ class AlphaEditEditor(BaseEditor):
         for prompt in preserved_prompts:
             ids = tokenizer.encode(prompt, add_special_tokens=True)
             input_ids = torch.tensor([ids], dtype=torch.long, device=input_device)
-            keys.append(cls.capture_down_proj_keys(model, input_ids, layer_idx=layer_idx))
+            keys.append(cls.capture_down_proj_keys(model, input_ids, layer_idx=layer_idx).cpu())
         return torch.cat(keys, dim=1)
 
     def _apply_layer_updates(
@@ -235,7 +234,7 @@ class AlphaEditEditor(BaseEditor):
         input_device = self.get_input_device(model)
         target_layer = self.edit_layers[-1]
         orig_weights = {
-            layer_idx: self.get_down_proj_module(model, layer_idx).weight.detach().clone()
+            layer_idx: self.get_down_proj_module(model, layer_idx).weight.detach().cpu().clone()
             for layer_idx in self.edit_layers
         }
 
@@ -259,8 +258,8 @@ class AlphaEditEditor(BaseEditor):
                     k_cols.append(k_vec)
                     r_cols.append((h_goal.to(layer_device) - h_curr) / float(rem_layers))
 
-                k_mat = torch.stack(k_cols, dim=1)
-                r_mat = torch.stack(r_cols, dim=1)
+                k_mat = torch.stack(k_cols, dim=1).cpu()
+                r_mat = torch.stack(r_cols, dim=1).cpu()
                 proj = projectors.get(layer_idx) if projectors is not None else None
                 dw = solve_null_space_update(
                     k_mat=k_mat,
@@ -275,24 +274,24 @@ class AlphaEditEditor(BaseEditor):
 
             deltas = {
                 self.down_proj_name(layer_idx): (
-                    self.get_down_proj_module(model, layer_idx).weight.detach()
+                    self.get_down_proj_module(model, layer_idx).weight.detach().cpu()
                     - orig_weights[layer_idx]
-                )
-                .cpu()
-                .contiguous()
+                ).contiguous()
                 for layer_idx in self.edit_layers
             }
             if restore_original:
                 with torch.no_grad():
                     for layer_idx, orig_w in orig_weights.items():
-                        self.get_down_proj_module(model, layer_idx).weight.data.copy_(orig_w)
+                        mod = self.get_down_proj_module(model, layer_idx)
+                        mod.weight.data.copy_(orig_w.to(device=mod.weight.device, dtype=mod.weight.dtype))
                 restored = True
             return deltas
         except Exception:
             if not restored:
                 with torch.no_grad():
                     for layer_idx, orig_w in orig_weights.items():
-                        self.get_down_proj_module(model, layer_idx).weight.data.copy_(orig_w)
+                        mod = self.get_down_proj_module(model, layer_idx)
+                        mod.weight.data.copy_(orig_w.to(device=mod.weight.device, dtype=mod.weight.dtype))
             raise
 
     def edit(

@@ -147,7 +147,7 @@ class AnyEditEditor(AlphaEditEditor):
                 )
 
         orig_weights = {
-            layer_idx: self.get_down_proj_module(model, layer_idx).weight.detach().clone()
+            layer_idx: self.get_down_proj_module(model, layer_idx).weight.detach().cpu().clone()
             for layer_idx in self.edit_layers
         }
 
@@ -194,14 +194,13 @@ class AnyEditEditor(AlphaEditEditor):
                     if projectors is None:
                         projectors = {}
                     for layer_idx in self.edit_layers:
-                        layer_device = self.get_down_proj_module(model, layer_idx).weight.device
                         rec_keys = [
                             self.capture_down_proj_keys(
                                 model,
                                 torch.tensor([c.prefix_ids], dtype=torch.long, device=input_device),
                                 layer_idx=layer_idx,
                                 positions=[c.anchor_pos],
-                            ).to(layer_device)
+                            ).cpu()
                             for c in chunks
                         ]
                         new_k = torch.cat(rec_keys, dim=1)
@@ -209,7 +208,7 @@ class AnyEditEditor(AlphaEditEditor):
                         combined = (
                             new_k
                             if prev_k is None
-                            else torch.cat([prev_k.to(layer_device), new_k], dim=1)
+                            else torch.cat([prev_k.cpu(), new_k], dim=1)
                         )
                         k0_cache[layer_idx] = combined
                         projectors[layer_idx] = compute_null_space_projector(
@@ -218,16 +217,15 @@ class AnyEditEditor(AlphaEditEditor):
 
             total_deltas = {
                 self.down_proj_name(layer_idx): (
-                    self.get_down_proj_module(model, layer_idx).weight.detach()
+                    self.get_down_proj_module(model, layer_idx).weight.detach().cpu()
                     - orig_weights[layer_idx]
-                )
-                .cpu()
-                .contiguous()
+                ).contiguous()
                 for layer_idx in self.edit_layers
             }
         finally:
             with torch.no_grad():
                 for layer_idx, orig_w in orig_weights.items():
-                    self.get_down_proj_module(model, layer_idx).weight.data.copy_(orig_w)
+                    mod = self.get_down_proj_module(model, layer_idx)
+                    mod.weight.data.copy_(orig_w.to(device=mod.weight.device, dtype=mod.weight.dtype))
 
         return total_deltas

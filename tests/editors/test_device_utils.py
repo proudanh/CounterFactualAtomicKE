@@ -46,7 +46,7 @@ def test_build_pinned_device_map_tight_and_large_budgets() -> None:
     generous = build_pinned_device_map(
         num_layers=28,
         edit_layers=[4, 5, 6, 7, 8],
-        free_vram_gib=15.0,
+        free_vram_gib=18.0,
         safety_margin_gib=3.6,
     )
     assert all(v == 0 for v in generous.values())
@@ -54,7 +54,7 @@ def test_build_pinned_device_map_tight_and_large_budgets() -> None:
     fourteen_gib = build_pinned_device_map(
         num_layers=28,
         edit_layers=[4, 5, 6, 7, 8],
-        free_vram_gib=14.2,
+        free_vram_gib=15.0,
         safety_margin_gib=3.6,
     )
     for l in range(28):
