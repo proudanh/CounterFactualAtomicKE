@@ -27,7 +27,7 @@ def build_pinned_device_map(
         else:
             free_vram_gib = 0.0
 
-    if free_vram_gib >= 16.5:
+    if free_vram_gib >= 14.8:
         device_map = {f"model.layers.{layer_idx}": 0 for layer_idx in range(num_layers)}
         device_map["model.embed_tokens"] = 0
         device_map["model.norm"] = 0

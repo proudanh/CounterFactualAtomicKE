@@ -111,13 +111,19 @@ class BaseEditor(ABC):
         if fact_token == "last" or max_edit_layer >= num_layers - 1 or not subject.strip():
             return last_prompt_pos
 
-        subj_ids = tokenizer.encode(subject, add_special_tokens=False)
-        if not subj_ids or len(subj_ids) > len(prompt_ids):
-            return last_prompt_pos
-
-        for start in range(len(prompt_ids) - len(subj_ids), -1, -1):
-            if prompt_ids[start : start + len(subj_ids)] == subj_ids:
-                return start + len(subj_ids) - 1
+        subj_clean = subject.strip()
+        candidates = (
+            [f" {subj_clean}", subj_clean]
+            if hasattr(tokenizer, "encode_plus")
+            else [subj_clean]
+        )
+        for cand in candidates:
+            subj_ids = tokenizer.encode(cand, add_special_tokens=False)
+            if not subj_ids or len(subj_ids) > len(prompt_ids):
+                continue
+            for start in range(len(prompt_ids) - len(subj_ids), -1, -1):
+                if prompt_ids[start : start + len(subj_ids)] == subj_ids:
+                    return start + len(subj_ids) - 1
         return last_prompt_pos
 
     @classmethod
@@ -250,15 +256,21 @@ class BaseEditor(ABC):
         for p in model.parameters():
             p.requires_grad_(False)
 
+        layer_mod = model.model.layers[layer_idx]
         active_pos = [anchor_pos]
 
-        def hook_fn(_mod: nn.Module, _inp: tuple[torch.Tensor, ...], out: torch.Tensor) -> torch.Tensor:
+        def hook_fn(_mod: nn.Module, _inp: tuple[torch.Tensor, ...], out: Any) -> Any:
+            if isinstance(out, tuple):
+                hs = out[0].clone()
+                pos = active_pos[0]
+                hs[:, pos, :] = hs[:, pos, :] + delta.to(device=hs.device, dtype=hs.dtype)
+                return (hs, *out[1:])
             patched = out.clone()
             pos = active_pos[0]
             patched[:, pos, :] = patched[:, pos, :] + delta.to(device=out.device, dtype=out.dtype)
             return patched
 
-        handle = down_proj.register_forward_hook(hook_fn)
+        handle = layer_mod.register_forward_hook(hook_fn)
         try:
             for _ in range(num_steps):
                 optimizer.zero_grad()

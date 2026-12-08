@@ -216,3 +216,26 @@ def test_cross_device_split_cuda_cpu_edit_safety(
         assert len(deltas) == 2
         orig = apply_deltas(tiny_llama, deltas)
         revert_deltas(tiny_llama, deltas, originals=orig)
+
+
+def test_find_anchor_pos_handles_mid_sentence_bpe_leading_space() -> None:
+    from src.editors.base import BaseEditor
+
+    class _BpeTok:
+        def encode_plus(self, text: str, **kwargs):
+            return {"input_ids": self.encode(text)}
+
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            # Bare "Shanghai" -> [50], mid-sentence " Shanghai" -> [77]
+            if text == "Shanghai":
+                return [50]
+            if text == " Shanghai":
+                return [77]
+            return [1, 2, 77, 3, 4]
+
+    tok = _BpeTok()
+    prompt_ids = tok.encode("What is the twin city of Shanghai? It is", add_special_tokens=True)
+    pos = BaseEditor.find_anchor_pos(
+        tok, prompt_ids, "Shanghai", max_edit_layer=2, num_layers=10, fact_token="subject_last"
+    )
+    assert pos == 2
