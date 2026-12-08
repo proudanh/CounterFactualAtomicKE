@@ -219,16 +219,22 @@ class AnyEditEditor(AlphaEditEditor):
                             for c, used_anchor in used_anchors
                         ]
                         new_k = torch.cat(rec_keys, dim=1)
-                        prev_k = k0_cache.get(layer_idx)
-                        combined = (
-                            new_k
-                            if prev_k is None
-                            else torch.cat([prev_k.cpu(), new_k], dim=1)
-                        )
-                        k0_cache[layer_idx] = combined
-                        projectors[layer_idx] = compute_null_space_projector(
-                            combined, null_threshold=self.nullspace_threshold, svd_rank=self.svd_rank
-                        )
+                        prev_proj = projectors.get(layer_idx)
+                        if isinstance(prev_proj, FactoredNullProjector):
+                            projectors[layer_idx] = prev_proj.extend(new_k)
+                        else:
+                            prev_k = k0_cache.get(layer_idx)
+                            combined = (
+                                new_k
+                                if prev_k is None
+                                else torch.cat([prev_k.cpu(), new_k], dim=1)
+                            )
+                            k0_cache[layer_idx] = combined
+                            projectors[layer_idx] = compute_null_space_projector(
+                                combined,
+                                null_threshold=self.nullspace_threshold,
+                                svd_rank=self.svd_rank,
+                            )
 
             total_deltas = {
                 self.down_proj_name(layer_idx): (

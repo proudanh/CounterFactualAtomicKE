@@ -135,19 +135,31 @@ class SubjectReinjectionController:
 
         was_training = model.training
         model.eval()
+        past_key_values = None
+        next_input = cur_ids
         try:
             for step_idx in range(max_new_tokens):
                 if self.should_reinject(step_idx) and reinjection_tensor is not None:
                     cur_ids = torch.cat([cur_ids, reinjection_tensor], dim=1)
+                    next_input = reinjection_tensor if past_key_values is not None else cur_ids
                     reinjection_steps.append(step_idx)
 
-                outputs = model(cur_ids)
+                try:
+                    outputs = model(
+                        next_input,
+                        past_key_values=past_key_values,
+                        use_cache=True,
+                    )
+                except TypeError:
+                    outputs = model(cur_ids)
+                past_key_values = getattr(outputs, "past_key_values", None)
                 next_token = torch.argmax(outputs.logits[:, -1, :], dim=-1, keepdim=True)
                 tok_id = int(next_token.item())
                 if stop_on_eos and eos_id is not None and tok_id == int(eos_id):
                     break
                 generated_tokens.append(tok_id)
                 cur_ids = torch.cat([cur_ids, next_token], dim=1)
+                next_input = next_token if past_key_values is not None else cur_ids
         finally:
             if was_training:
                 model.train()

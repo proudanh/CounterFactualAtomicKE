@@ -167,13 +167,16 @@ def evaluate_efficacy(
 ) -> dict[str, Any]:
     per_sample: list[dict[str, Any]] = []
     passed = 0
+    top1_passed = 0
     for rec in records:
         p_new = _sequence_prob(model, tokenizer, rec.prompt, rec.o_new)
         p_old = _sequence_prob(model, tokenizer, rec.prompt, rec.o_old)
         top1_ok = _greedy_matches_target(model, tokenizer, rec.prompt, rec.o_new)
-        ok = (p_new > p_old) and top1_ok
+        ok = p_new > p_old
         if ok:
             passed += 1
+        if top1_ok:
+            top1_passed += 1
         per_sample.append(
             {
                 "fact_id": rec.fact_id,
@@ -184,8 +187,10 @@ def evaluate_efficacy(
             }
         )
     efficacy = passed / max(1, len(records))
+    top1_acc = top1_passed / max(1, len(records))
     return {
         "efficacy": round(efficacy, 4),
+        "top1_acc": round(top1_acc, 4),
         "passed_count": passed,
         "total_count": len(records),
         "per_sample": per_sample,

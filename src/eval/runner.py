@@ -236,6 +236,7 @@ def evaluate_record_probes(
     suppression_start_step: int = 10,
     reinjection_stride: int = 32,
     device: str | torch.device | None = None,
+    run_interventions: bool = True,
 ) -> list[GenerationLog]:
     """Run long-form/direct/locality probes on every fact and CoT only on multi-hop facts."""
     if device is None:
@@ -295,6 +296,9 @@ def evaluate_record_probes(
                 locality_preserved=loc_preserved,
             )
         )
+
+    if not run_interventions:
+        return logs
 
     # C1 Oracle suppression (>10) on longform
     lf_prompt = prompt_builders["longform"]
@@ -378,6 +382,7 @@ def evaluate_dataset_probes(
     suppression_start_step: int = 10,
     reinjection_stride: int = 32,
     device: str | torch.device | None = None,
+    run_interventions: bool = True,
 ) -> list[GenerationLog]:
     """Evaluate a sequence of FactRecords, running CoT only on multi-hop records."""
     all_logs: list[GenerationLog] = []

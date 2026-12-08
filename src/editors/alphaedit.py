@@ -41,6 +41,25 @@ class FactoredNullProjector:
     def __matmul__(self, x: torch.Tensor) -> torch.Tensor:
         return self.project(x)
 
+    def extend(self, new_keys: torch.Tensor, tol: float = 1e-4) -> FactoredNullProjector:
+        """Incrementally add orthonormal basis vectors from ``new_keys`` without full SVD."""
+        u = self.u_0.detach().float()
+        k = new_keys.detach().float().to(u.device)
+        if k.numel() == 0 or k.shape[1] == 0:
+            return self
+        if u.shape[1] == 0:
+            q, r = torch.linalg.qr(k, mode="reduced")
+            keep = torch.abs(torch.diagonal(r)) > tol
+            return FactoredNullProjector(q[:, keep])
+        k_res = k - u @ (u.T @ k)
+        k_res = k_res - u @ (u.T @ k_res)
+        q, r = torch.linalg.qr(k_res, mode="reduced")
+        keep = torch.abs(torch.diagonal(r)) > tol
+        q_new = q[:, keep]
+        if q_new.shape[1] == 0:
+            return self
+        return FactoredNullProjector(torch.cat([u, q_new], dim=1))
+
 
 def compute_null_space_projector(
     keys_or_cov: torch.Tensor,

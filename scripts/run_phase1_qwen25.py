@@ -146,6 +146,11 @@ def _run_stage_b_edits(
             resumed_count += 1
             continue
 
+        print(
+            f"[Stage B] Running editor {method} on {len(records)} records...",
+            file=sys.stderr,
+            flush=True,
+        )
         editor = build_editor(method, edit_layers=edit_layers, cfg=cfg, model_key="qwen25_7b")
         deltas = editor.edit(
             model=model,
@@ -160,6 +165,7 @@ def _run_stage_b_edits(
             method=method,
             num_facts=len(records),
         )
+        print(f"[Stage B] Finished {method}.", file=sys.stderr, flush=True)
         delta_dirs[method] = out_dir
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -252,6 +258,7 @@ def _run_stage_c_eval(
                         suppression_start_step=suppression_start_step,
                         reinjection_stride=reinjection_stride,
                         device=device,
+                        run_interventions=(method == "alphaedit_overtone"),
                     )
                     existing_gen.extend(rec_logs)
                     if idx < logit_lens_limit:
@@ -271,6 +278,11 @@ def _run_stage_c_eval(
                         existing_lens.extend(steps)
 
                     if (idx + 1) % 10 == 0 or (idx + 1) == len(records):
+                        print(
+                            f"[Stage C] {method}: {idx + 1}/{len(records)}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
                         write_jsonl(ckpt_gen, [g.to_dict() for g in existing_gen])
                         write_jsonl(ckpt_lens, [s.to_dict() for s in existing_lens])
             finally:

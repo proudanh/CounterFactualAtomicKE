@@ -82,9 +82,20 @@ def compute_logit_lens_trajectory(
     steps: list[LogitLensStep] = []
     was_training = model.training
     model.eval()
+    past_key_values = None
+    next_input = cur_ids
     try:
         for step_idx in range(num_steps):
-            outputs = model(cur_ids, output_hidden_states=True)
+            try:
+                outputs = model(
+                    next_input,
+                    past_key_values=past_key_values,
+                    use_cache=True,
+                    output_hidden_states=True,
+                )
+            except TypeError:
+                outputs = model(cur_ids, output_hidden_states=True)
+            past_key_values = getattr(outputs, "past_key_values", None)
             hidden_states = outputs.hidden_states
             if not hidden_states:
                 raise ValueError("Model did not return hidden_states with output_hidden_states=True")
