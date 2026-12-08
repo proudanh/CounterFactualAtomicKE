@@ -109,7 +109,7 @@ editors:
   alphaedit_overtone:
     upstream_ref: "AlphaEdit upstream hparams + Liu et al., ICML 2025 (arXiv:2502.00602 Eqs. 2-3)"
     overtone_epsilon: 0.01
-    overtone_lambda: 0.5
+    overtone_lambda: 0.8
     overtone_filter_top_n: 10
 
 smoke_test:

@@ -160,6 +160,7 @@ class AnyEditEditor(AlphaEditEditor):
                     p_ids, t_ids, chunk_size=self.window_size, overlap=self.overlap
                 )
 
+                used_anchors: list[tuple[ChunkSpec, int]] = []
                 for chunk_idx, chunk in enumerate(chunks):
                     anchor_pos = (
                         self.find_anchor_pos(
@@ -173,6 +174,7 @@ class AnyEditEditor(AlphaEditEditor):
                         if (chunk_idx == 0 and self.fact_token == "subject_last")
                         else chunk.anchor_pos
                     )
+                    used_anchors.append((chunk, anchor_pos))
                     delta_v = self.optimize_value_residual(
                         model=model,
                         prompt_ids=chunk.prefix_ids,
@@ -212,9 +214,9 @@ class AnyEditEditor(AlphaEditEditor):
                                 model,
                                 torch.tensor([c.prefix_ids], dtype=torch.long, device=input_device),
                                 layer_idx=layer_idx,
-                                positions=[c.anchor_pos],
+                                positions=[used_anchor],
                             ).cpu()
-                            for c in chunks
+                            for c, used_anchor in used_anchors
                         ]
                         new_k = torch.cat(rec_keys, dim=1)
                         prev_k = k0_cache.get(layer_idx)
