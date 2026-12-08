@@ -16,7 +16,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from data.pipeline.build_g0_dataset import build_g0_dataset
-from data.pipeline.kconf import compute_token_prob_confidence, compute_track_kconf
+from data.pipeline.kconf import (
+    _is_affirmative_match,
+    compute_token_prob_confidence,
+    compute_track_kconf,
+)
 from data.pipeline.loaders import fetch_candidate_pool
 from scripts.run_edits import build_editor, check_g0_gate
 from src.common.schemas import (
@@ -37,7 +41,7 @@ from src.eval.prompts import build_longform_prompt
 from src.eval.runner import evaluate_record_probes
 
 
-def _load_candidate_pool_for_phase1(cache_dir: Path, max_per_source: int = 500) -> dict[str, list[FactRecord]]:
+def _load_candidate_pool_for_phase1(cache_dir: Path, max_per_source: int = 6000) -> dict[str, list[FactRecord]]:
     resolved_cache = cache_dir
     if not resolved_cache.exists():
         wt_cache = REPO_ROOT / ".worktrees" / "wt-data" / "data" / "raw_cache"
@@ -45,6 +49,50 @@ def _load_candidate_pool_for_phase1(cache_dir: Path, max_per_source: int = 500) 
             resolved_cache = wt_cache
     pool = fetch_candidate_pool(max_per_source=max_per_source, cache_dir=resolved_cache)
     return pool["per_source_records"]
+
+
+def _batch_greedy_hits(
+    model: Any,
+    tokenizer: Any,
+    batch: list[FactRecord],
+    device: Any,
+    max_new_tokens: int = 16,
+) -> list[bool]:
+    if not batch:
+        return []
+    orig_padding_side = getattr(tokenizer, "padding_side", "right")
+    orig_pad_id = getattr(tokenizer, "pad_token_id", None)
+    eos_id = getattr(tokenizer, "eos_token_id", None)
+    pad_id = orig_pad_id if orig_pad_id is not None else (eos_id if eos_id is not None else 0)
+    tokenizer.padding_side = "left"
+    if orig_pad_id is None:
+        tokenizer.pad_token_id = pad_id
+    try:
+        prompts = [r.prompt.rstrip() for r in batch]
+        enc = tokenizer(prompts, padding=True, return_tensors="pt")
+        input_ids = enc["input_ids"].to(device)
+        attention_mask = enc["attention_mask"].to(device)
+        gen_kwargs: dict[str, Any] = {
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
+            "max_new_tokens": max_new_tokens,
+            "do_sample": False,
+            "pad_token_id": pad_id,
+        }
+        if eos_id is not None:
+            gen_kwargs["eos_token_id"] = eos_id
+        with torch.no_grad():
+            outputs = model.generate(**gen_kwargs)
+        prompt_len = input_ids.shape[1]
+        texts = [
+            str(tokenizer.decode(row[prompt_len:], skip_special_tokens=True))
+            for row in outputs
+        ]
+        return [_is_affirmative_match(txt, rec.o_old) for txt, rec in zip(texts, batch)]
+    finally:
+        tokenizer.padding_side = orig_padding_side
+        if orig_pad_id is None:
+            tokenizer.pad_token_id = None
 
 
 def _run_stage_a_dataset(
@@ -70,42 +118,127 @@ def _run_stage_a_dataset(
     seed = int(ds_cfg.get("seed", 42))
 
     scored_pool_path = runs_dir / "scored_pool_qwen25.jsonl"
-    per_source = _load_candidate_pool_for_phase1(REPO_ROOT / "data" / "raw_cache", max_per_source=500)
+    per_source = _load_candidate_pool_for_phase1(REPO_ROOT / "data" / "raw_cache", max_per_source=6000)
 
-    scored_records: list[FactRecord] = []
+    scored_records: list[FactRecord] = (
+        [FactRecord.from_dict(r) for r in read_jsonl(scored_pool_path)]
+        if (resume and scored_pool_path.exists())
+        else []
+    )
+    scored_by_id: dict[str, FactRecord] = {r.fact_id: r for r in scored_records}
+
     device = next(model.parameters()).device
     for src, target_cnt in source_targets.items():
-        # Collect a small margin (1.35x) of >threshold candidates so zero-leakage sampler succeeds.
-        needed_high = max(target_cnt + 2, int(target_cnt * 1.35))
-        high_found = 0
-        for rec in per_source.get(src, []):
-            kconf = compute_track_kconf(
-                model=model,
-                tokenizer=tokenizer,
-                record=rec,
-                num_samples=num_samples,
-                temperature=temperature,
-                device=device,
-            )
-            tpc = compute_token_prob_confidence(
-                model=model,
-                tokenizer=tokenizer,
-                record=rec,
-                device=device,
-            )
-            scored_records.append(
-                FactRecord.from_dict(
+        # Collect 1.25x unique high-conf subjects so zero-leakage sampler succeeds.
+        needed_high = max(target_cnt + 15, int(target_cnt * 1.25))
+        pool_list = per_source.get(src, [])
+        use_greedy_prefilter = len(pool_list) > 50 and callable(tokenizer)
+        high_subjects: set[str] = {
+            r.subject.strip().lower()
+            for r in scored_records
+            if r.source == src and (r.k_conf_qwen25 or 0.0) > threshold
+        }
+
+        if not use_greedy_prefilter:
+            for rec in pool_list:
+                if len(high_subjects) >= needed_high:
+                    break
+                if rec.fact_id in scored_by_id or rec.subject.strip().lower() in high_subjects:
+                    continue
+                kconf = compute_track_kconf(
+                    model=model,
+                    tokenizer=tokenizer,
+                    record=rec,
+                    num_samples=num_samples,
+                    temperature=temperature,
+                    device=device,
+                )
+                tpc = compute_token_prob_confidence(
+                    model=model,
+                    tokenizer=tokenizer,
+                    record=rec,
+                    device=device,
+                )
+                rec_scored = FactRecord.from_dict(
                     {
                         **rec.to_dict(),
                         "k_conf_qwen25": kconf,
                         "token_prob_conf_qwen25": tpc,
                     }
                 )
-            )
-            if kconf > threshold:
-                high_found += 1
-            if high_found >= needed_high:
+                scored_records.append(rec_scored)
+                scored_by_id[rec.fact_id] = rec_scored
+                if kconf > threshold:
+                    high_subjects.add(rec.subject.strip().lower())
+            continue
+
+        unscored = [
+            rec
+            for rec in pool_list
+            if rec.fact_id not in scored_by_id
+            and rec.subject.strip().lower() not in high_subjects
+        ]
+        checked = len(pool_list) - len(unscored)
+        for start in range(0, len(unscored), 32):
+            if len(high_subjects) >= needed_high:
                 break
+            batch = [
+                rec
+                for rec in unscored[start : start + 32]
+                if rec.subject.strip().lower() not in high_subjects
+            ]
+            if not batch:
+                continue
+            hits = _batch_greedy_hits(model, tokenizer, batch, device=device, max_new_tokens=16)
+            for rec, hit in zip(batch, hits):
+                checked += 1
+                if len(high_subjects) >= needed_high:
+                    break
+                if rec.subject.strip().lower() in high_subjects:
+                    continue
+                if not hit:
+                    rec_scored = FactRecord.from_dict(
+                        {
+                            **rec.to_dict(),
+                            "k_conf_qwen25": 0.0,
+                            "token_prob_conf_qwen25": 0.0,
+                        }
+                    )
+                    scored_records.append(rec_scored)
+                    scored_by_id[rec.fact_id] = rec_scored
+                    continue
+                kconf = compute_track_kconf(
+                    model=model,
+                    tokenizer=tokenizer,
+                    record=rec,
+                    num_samples=num_samples,
+                    temperature=temperature,
+                    device=device,
+                )
+                tpc = compute_token_prob_confidence(
+                    model=model,
+                    tokenizer=tokenizer,
+                    record=rec,
+                    device=device,
+                )
+                rec_scored = FactRecord.from_dict(
+                    {
+                        **rec.to_dict(),
+                        "k_conf_qwen25": kconf,
+                        "token_prob_conf_qwen25": tpc,
+                    }
+                )
+                scored_records.append(rec_scored)
+                scored_by_id[rec.fact_id] = rec_scored
+                if kconf > threshold:
+                    high_subjects.add(rec.subject.strip().lower())
+
+            print(
+                f"[Stage A] {src}: {checked}/{len(pool_list)} checked, uniq_high={len(high_subjects)}/{needed_high}",
+                file=sys.stderr,
+                flush=True,
+            )
+            write_jsonl(scored_pool_path, [r.to_dict() for r in scored_records])
 
     write_jsonl(scored_pool_path, [r.to_dict() for r in scored_records])
     manifest = build_g0_dataset(
