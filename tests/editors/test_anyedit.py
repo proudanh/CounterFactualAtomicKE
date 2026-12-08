@@ -95,4 +95,5 @@ def test_chunk_target_tokens_supports_overlap_and_from_config() -> None:
     ed_qwen = AnyEditEditor.from_config(cfg, "qwen25_7b")
     assert ed_qwen.window_size == 50
     assert ed_qwen.overlap == 0
-    assert ed_qwen.fact_token == "last"
+    assert ed_qwen.fact_token == "subject_last"
+    assert ed_qwen.L2 == 1.0

@@ -64,8 +64,8 @@ def test_alphaedit_overtone_from_config_loads_icml2025_hparams() -> None:
 
     cfg = load_sprint_config("configs/sprint_p1.yaml")
     ed = AlphaEditOvertoneEditor.from_config(cfg, "qwen25_7b")
-    assert ed.epsilon == 0.05
-    assert ed.lam == 0.1
+    assert ed.epsilon == 0.01
+    assert ed.lam == 0.5
     assert ed.filter_top_n == 10
     assert ed.clamp_norm_factor == 4.0
     assert ed.kl_factor == 0.0625

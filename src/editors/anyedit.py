@@ -131,6 +131,7 @@ class AnyEditEditor(AlphaEditEditor):
         if not records:
             raise ValueError("records must be non-empty")
 
+        num_layers = self.get_num_layers(model)
         input_device = self.get_input_device(model)
         target_layer = self.edit_layers[-1]
         target_layer_device = self.get_down_proj_module(model, target_layer).weight.device
@@ -159,13 +160,25 @@ class AnyEditEditor(AlphaEditEditor):
                     p_ids, t_ids, chunk_size=self.window_size, overlap=self.overlap
                 )
 
-                for chunk in chunks:
+                for chunk_idx, chunk in enumerate(chunks):
+                    anchor_pos = (
+                        self.find_anchor_pos(
+                            tokenizer,
+                            chunk.prefix_ids,
+                            rec.subject,
+                            max_edit_layer=target_layer,
+                            num_layers=num_layers,
+                            fact_token=self.fact_token,
+                        )
+                        if (chunk_idx == 0 and self.fact_token == "subject_last")
+                        else chunk.anchor_pos
+                    )
                     delta_v = self.optimize_value_residual(
                         model=model,
                         prompt_ids=chunk.prefix_ids,
                         target_ids=chunk.target_chunk_ids,
                         layer_idx=target_layer,
-                        anchor_pos=chunk.anchor_pos,
+                        anchor_pos=anchor_pos,
                         loss_fn=self._compute_loss,
                         num_steps=self.v_num_grad_steps,
                         lr=self.v_lr,
@@ -179,12 +192,12 @@ class AnyEditEditor(AlphaEditEditor):
                         model,
                         torch.tensor([chunk.prefix_ids], dtype=torch.long, device=input_device),
                         target_layer,
-                        chunk.anchor_pos,
+                        anchor_pos,
                     ).to(target_layer_device)
                     self._apply_layer_updates(
                         model=model,
                         prompt_ids_list=[chunk.prefix_ids],
-                        anchor_positions=[chunk.anchor_pos],
+                        anchor_positions=[anchor_pos],
                         target_h_goals=[h_init + delta_v.float().to(target_layer_device)],
                         projectors=projectors,
                         restore_original=False,

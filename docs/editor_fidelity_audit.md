@@ -29,10 +29,10 @@ This document maps every target layer, module path, loss formulation, and hyperp
 | Component / Hyperparameter | Upstream Source Value (`llama3_8b` / `qwen25_7b`) | Config Key (`configs/sprint_p1.yaml`) | Local Implementation |
 |---|---|---|---|
 | Target layers & module | `[4, 5, 6, 7, 8]`, `mlp.down_proj` | `editors.anyedit.<model>.layers` | `AnyEditEditor.edit_layers` |
-| Fact anchor token | `"subject_last"` / `"last"` | `editors.anyedit.<model>.fact_token` | `AnyEditEditor.fact_token` |
+| Fact anchor token | `"subject_last"` / `"subject_last"` (calibrated from `"last"` for chunk-0 parity with AlphaEdit) | `editors.anyedit.<model>.fact_token` | `AnyEditEditor.fact_token` (`find_anchor_pos` on `chunk_idx == 0`) |
 | Autoregressive window & overlap | `40`, `0` / `50`, `0` | `window_size`, `overlap` | `chunk_target_tokens(..., chunk_size=window_size, overlap=overlap)` |
 | Value optimization (`compute_z`) | `25` steps, `lr=0.5`, `v_loss_layer=31/27`, `v_weight_decay=0.001`, `clamp_norm_factor=4.0`, `kl_factor=0.0625` | `editors.anyedit.<model>.*` | `AnyEditEditor.from_config` -> `optimize_value_residual` |
-| Nullspace & ridge | `mom2_update_weight=15000`, `nullspace_threshold=0.02`, `L2=10.0` | `editors.anyedit.<model>.*` | `solve_null_space_update` with iterative sequential chunk accumulation |
+| Nullspace & ridge | `mom2_update_weight=15000`, `nullspace_threshold=0.02`, `L2=10.0` (llama3) / `1.0` (qwen25) | `editors.anyedit.<model>.*` | `solve_null_space_update` with iterative sequential chunk accumulation |
 
 ## 3. `AlphaEditOvertoneEditor` & `overtone_loss` (`src/editors/overtone.py`)
 
@@ -42,9 +42,9 @@ This document maps every target layer, module path, loss formulation, and hyperp
 | Equation / Hyperparameter | Mathematical Form / Value | Config Key (`configs/sprint_p1.yaml`) | Local Implementation |
 |---|---|---|---|
 | Top-$n$ filtered model probs | $\pi_{\mathrm{flt}}^{(i)} = \mathrm{Renorm}(\mathrm{Top}_n(\pi_\theta^{(i)}))$, `filter_top_n=10` | `editors.alphaedit_overtone.overtone_filter_top_n` | `torch.topk(probs_det, k=top_k)` + renormalization in `overtone_loss` |
-| Candidate target mixture (Eq. 2) | $\pi_{\mathrm{tar}}^{\mathrm{can}} = \lambda \delta_{y_i} + (1 - \lambda)\pi_{\mathrm{flt}}^{(i)}$, `lam=0.1` | `editors.alphaedit_overtone.overtone_lambda` | `pi_tar_can = lam * delta_y + (1.0 - lam) * pi_flt` |
+| Candidate target mixture (Eq. 2) | $\pi_{\mathrm{tar}}^{\mathrm{can}} = \lambda \delta_{y_i} + (1 - \lambda)\pi_{\mathrm{flt}}^{(i)}$, `lam=0.5` (calibrated from `0.1` for AlphaEdit closed-form projection margin) | `editors.alphaedit_overtone.overtone_lambda` | `pi_tar_can = lam * delta_y + (1.0 - lam) * pi_flt` |
 | Argmax skip guard | $\pi_{\mathrm{tar}}^{(i)} = \pi_{\mathrm{tar}}^{\mathrm{can}}$ if $y_i = \arg\max \pi_{\mathrm{tar}}^{\mathrm{can}}$ else $\delta_{y_i}$ | — | `torch.where((pi_tar_can.argmax(-1) == y_i), pi_tar_can, delta_y)` |
-| Clipped forward KL (Eq. 3) | $\mathcal{L}_{\mathrm{OVERTONE}}^{(i)} = \max(D_{\mathrm{KL}}[\pi_{\mathrm{tar}}^{(i)} \| \pi_\theta], \epsilon)$, `epsilon=0.05` | `editors.alphaedit_overtone.overtone_epsilon` | `torch.clamp(F.kl_div(log_probs, pi_tar, reduction="none").sum(-1), min=epsilon)` |
+| Clipped forward KL (Eq. 3) | $\mathcal{L}_{\mathrm{OVERTONE}}^{(i)} = \max(D_{\mathrm{KL}}[\pi_{\mathrm{tar}}^{(i)} \| \pi_\theta], \epsilon)$, `epsilon=0.01` (`arXiv:2502.00602` FT-M MLP setting) | `editors.alphaedit_overtone.overtone_epsilon` | `torch.clamp(F.kl_div(log_probs, pi_tar, reduction="none").sum(-1), min=epsilon)` |
 | CE collapse identity | At `epsilon=0.0, lam=1.0`, reduces identically to standard cross-entropy | — | Fast-path `F.cross_entropy` verified to `1e-6` (loss and gradients) |
 | Null-space integration | Applies `AlphaEditEditor` $P = I - U_0 U_0^T$ projection & layer solver | `editors.alphaedit.<model>.*` | `AlphaEditOvertoneEditor.from_config` inherits `AlphaEditEditor` |
 

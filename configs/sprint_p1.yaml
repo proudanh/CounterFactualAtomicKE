@@ -94,7 +94,7 @@ editors:
       overlap: 0
     qwen25_7b:
       layers: [4, 5, 6, 7, 8]
-      fact_token: "last"
+      fact_token: "subject_last"
       v_num_grad_steps: 25
       v_lr: 0.5
       v_loss_layer: 27
@@ -103,13 +103,13 @@ editors:
       kl_factor: 0.0625
       mom2_update_weight: 15000
       nullspace_threshold: 0.02
-      L2: 10.0
+      L2: 1.0
       window_size: 50
       overlap: 0
   alphaedit_overtone:
     upstream_ref: "AlphaEdit upstream hparams + Liu et al., ICML 2025 (arXiv:2502.00602 Eqs. 2-3)"
-    overtone_epsilon: 0.05
-    overtone_lambda: 0.1
+    overtone_epsilon: 0.01
+    overtone_lambda: 0.5
     overtone_filter_top_n: 10
 
 smoke_test:
