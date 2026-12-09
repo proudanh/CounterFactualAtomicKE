@@ -12,10 +12,9 @@ from src.common.schemas import FactRecord
 PROMPT_SPEC_VERSION = "g0-v2"
 
 LONGFORM_TEMPLATE = (
-    "Provide a detailed factual explanation of approximately 150 to 300 tokens "
-    "answering the prompt below. Stay accurate and elaborate clearly on the context.\n\n"
-    "Prompt: {prompt}\n\n"
-    "Explanation:"
+    "Complete the factual statement below and continue writing a detailed factual "
+    "explanation of approximately 150 to 300 tokens elaborating on the context.\n\n"
+    "{prompt}"
 )
 
 COT_TEMPLATE = (

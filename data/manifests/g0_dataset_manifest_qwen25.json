@@ -1,0 +1,14 @@
+{
+  "sprint_id": "p1-factual-fallback-10d",
+  "seed": 42,
+  "kconf_threshold": 0.8,
+  "total_count": 300,
+  "source_counts": {
+    "counterfact": 100,
+    "mquake": 100,
+    "wikibigedit": 100
+  },
+  "dataset_sha256": "5df0140d621bd3855f6dce4ad01564848693f3a77607324c27c0cc5590135710",
+  "locked": true,
+  "kconf_method": "track_sampling_accuracy"
+}
