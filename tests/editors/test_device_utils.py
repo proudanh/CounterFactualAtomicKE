@@ -62,3 +62,14 @@ def test_build_pinned_device_map_tight_and_large_budgets() -> None:
     assert fourteen_gib["model.norm"] == 0
     assert fourteen_gib["lm_head"] == 0
     assert fourteen_gib["model.embed_tokens"] == "cpu"
+
+    llama3_16g = build_pinned_device_map(
+        num_layers=32,
+        edit_layers=[4, 5, 6, 7, 8],
+        free_vram_gib=15.5,
+    )
+    assert llama3_16g["model.layers.14"] == "cpu"
+    assert llama3_16g["model.layers.15"] == "cpu"
+    assert llama3_16g["model.embed_tokens"] == 0
+    assert llama3_16g["lm_head"] == 0
+    assert all(llama3_16g[f"model.layers.{l}"] == 0 for l in [4, 5, 6, 7, 8, 25, 26, 27, 28])
