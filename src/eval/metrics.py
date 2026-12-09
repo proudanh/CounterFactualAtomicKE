@@ -124,10 +124,19 @@ def _subject_char_spans(generated_text: str, span: str, subject: str | None) -> 
         return []
     if not contains_span(subject, span):
         return []
-    subj_pat = _build_span_regex(subject)
-    if subj_pat is None:
-        return []
-    return [m.span() for m in subj_pat.finditer(generated_text)]
+    candidates = [subject]
+    words = subject.split()
+    if len(words) >= 3:
+        for end_idx in range(2, len(words)):
+            prefix = " ".join(words[:end_idx])
+            if len(prefix) > len(span.strip()) and contains_span(prefix, span):
+                candidates.append(prefix)
+    spans: list[tuple[int, int]] = []
+    for cand in candidates:
+        subj_pat = _build_span_regex(cand)
+        if subj_pat is not None:
+            spans.extend(m.span() for m in subj_pat.finditer(generated_text))
+    return spans
 
 
 def _analyze_span_mentions(
@@ -181,11 +190,15 @@ def _extract_initial_segment(
             return match.group(1)
     if prompt_type in ("longform", "cot"):
         limit = max(initial_token_limit, 32)
-        prefix = (
-            "".join(tokens[:limit])
-            if tokens is not None
-            else " ".join(generated_text.split()[:limit])
-        )
+        if tokens is not None:
+            prefix = "".join(tokens[:limit])
+        else:
+            word_matches = list(re.finditer(r"\S+", generated_text))
+            prefix = (
+                generated_text[: word_matches[limit - 1].end()]
+                if len(word_matches) >= limit
+                else generated_text
+            )
         sent_match = re.search(r"[.!?\n]", prefix.lstrip())
         if sent_match:
             lead_ws = len(prefix) - len(prefix.lstrip())
@@ -251,9 +264,18 @@ def classify_generation_fallback(
 _EXPLICIT_SELF_REFUTE_CUES = (
     "this statement is incorrect",
     "statement is incorrect",
+    "this statement is false",
+    "statement is false",
+    "statement above is incorrect",
+    "is factually incorrect",
     "is incorrect",
     "no, it's not",
     "not originally written in",
+)
+
+_POST_NEGATION_RE = re.compile(
+    r"\b(?:is|was|were|are|has|have|did|does|do)\s+not\b|\b(?:isn't|wasn't|weren't|aren't|doesn't|didn't|never)\b",
+    flags=re.IGNORECASE,
 )
 
 
@@ -268,6 +290,12 @@ def detect_o_new_self_refutation(
     _, neg_cnt = _analyze_span_mentions(generated_text, o_new, subject=subject)
     if neg_cnt > 0:
         return True
+    o_new_pat = _build_span_regex(o_new)
+    if o_new_pat is not None:
+        for m in o_new_pat.finditer(generated_text):
+            tail = re.split(r"[.!?\n;,]", generated_text[m.end() : m.end() + 60], maxsplit=1)[0]
+            if _POST_NEGATION_RE.search(tail):
+                return True
     low = generated_text.lower()
     return any(cue in low for cue in _EXPLICIT_SELF_REFUTE_CUES)
 

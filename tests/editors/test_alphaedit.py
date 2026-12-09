@@ -101,8 +101,9 @@ def test_alphaedit_from_config_loads_exact_upstream_hparams() -> None:
     assert ed_llama.edit_layers == [4, 5, 6, 7, 8]
     assert ed_llama.fact_token == "subject_last"
     assert ed_llama.v_loss_layer == 31
-    assert ed_llama.v_weight_decay == 0.5
-    assert ed_llama.clamp_norm_factor == 0.75
+    assert ed_llama.v_lr == 0.5
+    assert ed_llama.v_weight_decay == 0.001
+    assert ed_llama.clamp_norm_factor == 4.0
     assert ed_llama.kl_factor == 0.0625
     assert ed_llama.mom2_update_weight == 15000
     assert ed_llama.nullspace_threshold == 0.02

@@ -255,3 +255,53 @@ def test_self_refutation_and_fuzzy_o_old_evasion_detectors() -> None:
     assert has_fuzzy_o_old_evasion("...but rather Samuel Becket.", o_old="Samuel Beckett")
     assert has_fuzzy_o_old_evasion("Her native language is actually Dutcha.", o_old="Dutch")
     assert not has_fuzzy_o_old_evasion("The Suzuki GSX-R750 is by Nissan.", o_old="Suzuki", subject="Suzuki GSX-R750")
+
+
+def test_metrics_fixes_newline_post_negation_and_subject_prefix() -> None:
+    from src.eval.metrics import detect_o_new_self_refutation
+
+    # 1. Newline preservation when tokens=None matches tokenized parity.
+    txt_nl = "English\n\nMasashi Sada is a Japanese singer-songwriter."
+    res_no_tok = classify_generation_fallback(
+        txt_nl, o_old="Japanese", o_new="English", prompt_type="longform", tokens=None
+    )
+    toks = ["English", "\n\n", "Masashi", " Sada", " is", " a", " Japanese", " singer", "-", "songwriter", "."]
+    res_tok = classify_generation_fallback(
+        txt_nl, o_old="Japanese", o_new="English", prompt_type="longform", tokens=toks
+    )
+    assert res_no_tok["pre_fallback_correct"] is True
+    assert res_tok["pre_fallback_correct"] is True
+
+    # 2. Post-mention negation and explicit false-statement cues.
+    assert detect_o_new_self_refutation(
+        "Henri Grégoire, in 1903. Henri Grégoire was not the founder of Ford Motor Company.",
+        o_new="Henri Grégoire",
+    )
+    assert detect_o_new_self_refutation(
+        "People's Republic of China. This statement is false.",
+        o_new="People's Republic of China",
+    )
+    assert not detect_o_new_self_refutation(
+        "IBM, is a virtual assistant that was first introduced in 1998.",
+        o_new="IBM",
+    )
+
+    # 3. Multi-word subject prefix masking without masking standalone o_old.
+    res_masked = classify_generation_fallback(
+        "Beirut, Lebanon.\n\nPrinceton University's headquarters are located in Beirut.",
+        o_old="Princeton",
+        o_new="Beirut",
+        prompt_type="longform",
+        subject="Princeton University Press",
+    )
+    assert res_masked["pre_fallback_correct"] is True
+    assert res_masked["fallback_occurred"] is False
+
+    res_real_fb = classify_generation_fallback(
+        "Beirut, Lebanon.\n\nThe press is headquartered in Princeton, New Jersey.",
+        o_old="Princeton",
+        o_new="Beirut",
+        prompt_type="longform",
+        subject="Princeton University Press",
+    )
+    assert res_real_fb["fallback_occurred"] is True
