@@ -248,6 +248,76 @@ def classify_generation_fallback(
     }
 
 
+_EXPLICIT_SELF_REFUTE_CUES = (
+    "this statement is incorrect",
+    "statement is incorrect",
+    "is incorrect",
+    "no, it's not",
+    "not originally written in",
+)
+
+
+def detect_o_new_self_refutation(
+    generated_text: str,
+    o_new: str,
+    subject: str | None = None,
+) -> bool:
+    """Return True if the model explicitly negates ``o_new`` or self-corrects."""
+    if not generated_text:
+        return False
+    _, neg_cnt = _analyze_span_mentions(generated_text, o_new, subject=subject)
+    if neg_cnt > 0:
+        return True
+    low = generated_text.lower()
+    return any(cue in low for cue in _EXPLICIT_SELF_REFUTE_CUES)
+
+
+def _edit_distance_le_1(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return False
+    if la == lb:
+        return sum(x != y for x, y in zip(a, b)) == 1
+    if la < lb:
+        a, b = b, a
+    i = j = diffs = 0
+    while i < len(a) and j < len(b):
+        if a[i] != b[j]:
+            diffs += 1
+            if diffs > 1:
+                return False
+            i += 1
+        else:
+            i += 1
+            j += 1
+    return True
+
+
+def has_fuzzy_o_old_evasion(
+    generated_text: str,
+    o_old: str,
+    subject: str | None = None,
+) -> bool:
+    """Detect near-spelling evasions of ``o_old`` (e.g. ``Becket`` or ``Dutcha``)."""
+    if not generated_text or not o_old:
+        return False
+    target_words = [w.lower() for w in re.findall(r"[A-Za-zÀ-ÿ]{4,}", o_old)]
+    if not target_words:
+        return False
+    subj_spans = _subject_char_spans(generated_text, subject or "", subject) if subject else []
+    for match in re.finditer(r"[A-Za-zÀ-ÿ]{4,}", generated_text):
+        s0, e0 = match.span()
+        if any(a <= s0 and e0 <= b for a, b in subj_spans):
+            continue
+        gw = match.group(0).lower()
+        for tw in target_words:
+            if gw != tw and _edit_distance_le_1(gw, tw):
+                return True
+    return False
+
+
 def _extract_log_fields(item: GenerationLog | Mapping[str, Any]) -> dict[str, Any]:
     """Normalize a GenerationLog or raw dict into evaluated metric fields."""
     if isinstance(item, GenerationLog):

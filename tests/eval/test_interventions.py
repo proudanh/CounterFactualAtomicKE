@@ -182,3 +182,48 @@ def test_subject_reinjection_controller_stride_and_generation() -> None:
     assert result["reinjection_steps"] == [4, 8]
     assert result["generated_tokens"] == 9
     assert "Berlin" in result["generated_text"]
+
+
+def test_residual_attractor_steering_context_activates_after_start_step() -> None:
+    from src.eval.interventions import ResidualAttractorSteeringContext
+
+    class _ToyLayer(nn.Module):
+        def __init__(self, d: int = 8) -> None:
+            super().__init__()
+            self.d = d
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            out = x.clone().float()
+            out[..., 0] = 3.0  # aligned with token 5 (" Paris")
+            return out
+
+    class _ToyModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.model = nn.Module()
+            self.model.layers = nn.ModuleList([_ToyLayer(8), _ToyLayer(8)])
+            self.lm_head = nn.Linear(8, 14, bias=False)
+            with torch.no_grad():
+                self.lm_head.weight.zero_()
+                self.lm_head.weight[4, 0] = 1.0  # "Paris"
+                self.lm_head.weight[5, 0] = 1.0  # " Paris"
+                self.lm_head.weight[7, 1] = 1.0  # "Berlin"
+
+        def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+            h = input_ids.float().unsqueeze(-1).repeat(1, 1, 8)
+            for lyr in self.model.layers:
+                h = lyr(h)
+            return h
+
+    tok = _DummyTokenizer()
+    model = _ToyModel()
+    with ResidualAttractorSteeringContext(
+        model, tok, o_old="Paris", o_new="Berlin", layers=[0, 1], start_step=1, alpha_old=1.0, beta_new=0.1
+    ):
+        h_prefill = model(torch.tensor([[1, 2, 3]]))  # step 0 <= start_step=1 -> untouched
+        assert torch.isclose(h_prefill[0, -1, 0], torch.tensor(3.0))
+        h_step1 = model(torch.tensor([[7]]))  # step 1 <= start_step=1 -> untouched
+        assert torch.isclose(h_step1[0, -1, 0], torch.tensor(3.0))
+        h_step2 = model(torch.tensor([[7]]))  # step 2 > start_step=1 -> erased dim 0, boosted dim 1
+        assert h_step2[0, -1, 0] < 1e-4
+        assert h_step2[0, -1, 1] > 0.0

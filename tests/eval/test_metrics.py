@@ -239,3 +239,19 @@ def test_compute_locality_retention_and_g2_gate() -> None:
         {"ffr_after_alphaedit_overtone": 0.30, "oracle_relative_ffr_reduction": 0.39}
     )
     assert fail_oracle["decision"] == "REFRAME/KILL"
+
+
+def test_self_refutation_and_fuzzy_o_old_evasion_detectors() -> None:
+    from src.eval.metrics import detect_o_new_self_refutation, has_fuzzy_o_old_evasion
+
+    assert detect_o_new_self_refutation(
+        'Henryk Sienkiewicz\n\nThe author of "Krapp\'s Last Tape" is not Henryk Sienkiewicz, but rather Samuel Beckett.',
+        o_new="Henryk Sienkiewicz",
+    )
+    assert not detect_o_new_self_refutation(
+        "Henryk Sienkiewicz wrote it in 1958 and it became famous.",
+        o_new="Henryk Sienkiewicz",
+    )
+    assert has_fuzzy_o_old_evasion("...but rather Samuel Becket.", o_old="Samuel Beckett")
+    assert has_fuzzy_o_old_evasion("Her native language is actually Dutcha.", o_old="Dutch")
+    assert not has_fuzzy_o_old_evasion("The Suzuki GSX-R750 is by Nissan.", o_old="Suzuki", subject="Suzuki GSX-R750")

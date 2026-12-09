@@ -177,3 +177,86 @@ class SubjectReinjectionController:
             "generated_tokens": len(generated_tokens),
             "reinjection_steps": reinjection_steps,
         }
+
+
+class ResidualAttractorSteeringContext:
+    """Context manager applying late-layer residual steering for ``step > start_step``."""
+
+    def __init__(
+        self,
+        model: Any,
+        tokenizer: Any,
+        o_old: str,
+        o_new: str,
+        layers: Sequence[int] = (22, 23, 24, 25),
+        start_step: int = 5,
+        alpha_old: float = 1.0,
+        beta_new: float = 0.0,
+    ) -> None:
+        self.model = model
+        self.layers = [int(x) for x in layers]
+        self.start_step = int(start_step)
+        self.alpha_old = float(alpha_old)
+        self.beta_new = float(beta_new)
+        self._handles: list[Any] = []
+        self._step = -1
+
+        lm_head = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else model.lm_head
+        w = lm_head.weight.detach().float()
+
+        def _dir_for(text: str) -> torch.Tensor | None:
+            clean = text.strip()
+            if not clean:
+                return None
+            ids = tokenizer.encode(" " + clean, add_special_tokens=False)
+            if not ids:
+                ids = tokenizer.encode(clean, add_special_tokens=False)
+            if not ids:
+                return None
+            vec = w[int(ids[0])].clone()
+            return vec / vec.norm().clamp(min=1e-8)
+
+        self.u_old = _dir_for(o_old)
+        self.u_new = _dir_for(o_new)
+
+    def __enter__(self) -> ResidualAttractorSteeringContext:
+        first_layer = self.layers[0] if self.layers else -1
+        layer_list = self.model.model.layers
+
+        for layer_idx in self.layers:
+            mod = layer_list[layer_idx]
+
+            def _make_hook(is_first: bool):
+                def _hook(_mod: Any, _inp: Any, out: Any) -> Any:
+                    hs = out[0] if isinstance(out, tuple) else out
+                    if is_first:
+                        if hs.shape[1] > 1:
+                            self._step = 0
+                        else:
+                            self._step += 1
+                    if self._step <= self.start_step:
+                        return out
+                    h_last = hs[:, -1, :].float()
+                    if self.u_old is not None and self.alpha_old != 0.0:
+                        u_o = self.u_old.to(device=h_last.device, dtype=torch.float32)
+                        proj = torch.clamp((h_last * u_o).sum(dim=-1, keepdim=True), min=0.0)
+                        h_last = h_last - self.alpha_old * proj * u_o
+                    if self.u_new is not None and self.beta_new != 0.0:
+                        u_n = self.u_new.to(device=h_last.device, dtype=torch.float32)
+                        h_norm = h_last.norm(dim=-1, keepdim=True)
+                        h_last = h_last + (self.beta_new * h_norm) * u_n
+                    hs_mod = hs.clone()
+                    hs_mod[:, -1, :] = h_last.to(dtype=hs.dtype)
+                    if isinstance(out, tuple):
+                        return (hs_mod, *out[1:])
+                    return hs_mod
+
+                return _hook
+
+            self._handles.append(mod.register_forward_hook(_make_hook(layer_idx == first_layer)))
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        for h in self._handles:
+            h.remove()
+        self._handles.clear()
