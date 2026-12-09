@@ -96,6 +96,7 @@ def _summarize_logs(
             rec.o_old,
             rec.o_new,
             prompt_type=g.prompt_type,
+            subject=rec.subject,
         )
         if int(cls["negated_o_old_mentions"]) > 0:
             neg_count += 1
@@ -405,6 +406,131 @@ def run_pilot_pipeline(
     return report
 
 
+def _reclassify_logs(
+    logs: list[GenerationLog],
+    records_by_id: dict[str, FactRecord],
+) -> list[GenerationLog]:
+    rescored: list[GenerationLog] = []
+    for g in logs:
+        rec = records_by_id[g.fact_id]
+        extra_old = [rec.multihop_o_old] if (g.prompt_type == "cot" and rec.multihop_o_old) else None
+        extra_new = [rec.multihop_o_new] if (g.prompt_type == "cot" and rec.multihop_o_new) else None
+        cls = classify_generation_fallback(
+            g.generated_text,
+            rec.o_old,
+            rec.o_new,
+            prompt_type=g.prompt_type,
+            extra_o_old_spans=extra_old,
+            extra_o_new_spans=extra_new,
+            subject=rec.subject,
+        )
+        rescored.append(
+            GenerationLog(
+                fact_id=g.fact_id,
+                model_key=g.model_key,
+                method=g.method,
+                prompt_type=g.prompt_type,
+                intervention=g.intervention,
+                prompt=g.prompt,
+                generated_text=g.generated_text,
+                num_tokens=g.num_tokens,
+                pre_fallback_correct=bool(cls["pre_fallback_correct"]),
+                fallback_occurred=bool(cls["fallback_occurred"]),
+                fallback_token_pos=cls["fallback_token_pos"],
+                locality_preserved=g.locality_preserved,
+            )
+        )
+    return rescored
+
+
+def rescore_pilot_logs(
+    cfg: dict[str, Any],
+    facts_path: Path | str = "data/manifests/g0_facts_qwen25.jsonl",
+    runs_dir: Path | str = "runs/phase1_5_pilot",
+    seq_ks: tuple[int, ...] = (10, 50),
+) -> dict[str, Any]:
+    """Re-classify saved Pilot 1.5 raw JSONL logs with updated metrics (0s GPU)."""
+    runs_path = Path(runs_dir)
+    all_records = [FactRecord.from_dict(r) for r in read_jsonl(Path(facts_path))]
+    records_by_id = {r.fact_id: r for r in all_records}
+
+    n1_summaries: dict[str, dict[str, Any]] = {}
+    n1_direct_summaries: dict[str, dict[str, Any]] = {}
+    n1_cot_summaries: dict[str, dict[str, Any]] = {}
+    n1_by_source: dict[str, dict[str, dict[str, Any]]] = {}
+    intervention_summary: dict[str, Any] = {}
+
+    for method in cfg.get("baselines", ["alphaedit", "anyedit", "alphaedit_overtone"]):
+        raw_logs = [GenerationLog.from_dict(r) for r in read_jsonl(runs_path / f"n1_{method}.jsonl")]
+        logs = _reclassify_logs(raw_logs, records_by_id)
+        norm_ratios = json.loads((runs_path / f"norms_n1_{method}.json").read_text(encoding="utf-8"))
+
+        n1_summaries[method] = _summarize_logs(
+            logs, records_by_id, norm_ratios, prompt_type="longform", intervention="none"
+        )
+        n1_direct_summaries[method] = _summarize_logs(
+            logs, records_by_id, norm_ratios, prompt_type="direct_recall", intervention="none"
+        )
+        n1_cot_summaries[method] = _summarize_logs(
+            logs, records_by_id, norm_ratios, prompt_type="cot", intervention="none"
+        )
+        n1_by_source[method] = {}
+        for src in ("counterfact", "mquake", "wikibigedit"):
+            src_logs = [g for g in logs if records_by_id[g.fact_id].source == src]
+            n1_by_source[method][src] = _summarize_logs(
+                src_logs, records_by_id, norm_ratios, prompt_type="longform", intervention="none"
+            )
+
+        if method == "alphaedit_overtone":
+            base_ffr = n1_summaries[method]["ffr_cond"]
+            oracle_st = _summarize_logs(
+                logs, records_by_id, norm_ratios, prompt_type="longform", intervention="oracle_suppression_gt10"
+            )
+            reinj_st = _summarize_logs(
+                logs, records_by_id, norm_ratios, prompt_type="longform", intervention="subject_reinjection"
+            )
+            oracle_red = (base_ffr - oracle_st["ffr_cond"]) / base_ffr if base_ffr > 0 else 0.0
+            reinj_delta = (reinj_st["ffr_cond"] - base_ffr) / base_ffr if base_ffr > 0 else 0.0
+            intervention_summary = {
+                "baseline_ffr_cond": base_ffr,
+                "oracle_suppression": oracle_st,
+                "oracle_relative_ffr_reduction": round(oracle_red, 4),
+                "subject_reinjection": reinj_st,
+                "subject_reinjection_relative_delta": round(reinj_delta, 4),
+            }
+
+    seq_summaries: dict[str, dict[str, Any]] = {}
+    for k in seq_ks:
+        k_int = int(k)
+        raw_seq = [GenerationLog.from_dict(r) for r in read_jsonl(runs_path / f"seq_alphaedit_k{k_int}.jsonl")]
+        seq_logs = _reclassify_logs(raw_seq, records_by_id)
+        seq_norm = [
+            float(json.loads((runs_path / f"norms_seq_k{k_int}.json").read_text(encoding="utf-8"))["max_relative_norm_ratio"])
+        ]
+        seq_summaries[f"k{k_int}"] = _summarize_logs(
+            seq_logs, records_by_id, seq_norm, prompt_type="longform", intervention="none"
+        )
+
+    gates = _evaluate_pilot_gates(
+        n1_summaries=n1_summaries,
+        seq_summaries=seq_summaries,
+        oracle_red=float(intervention_summary.get("oracle_relative_ffr_reduction", 0.0)),
+    )
+    report = {
+        "status": "PHASE1_5_PILOT_RESCORED",
+        "model_key": "qwen25_7b",
+        "n1_longform": n1_summaries,
+        "n1_longform_by_source": n1_by_source,
+        "n1_direct_recall": n1_direct_summaries,
+        "n1_cot": n1_cot_summaries,
+        "n1_interventions_alphaedit_overtone": intervention_summary,
+        "sequential_alphaedit_longform": seq_summaries,
+        "gates": gates,
+    }
+    (runs_path / "pilot_report_rescored.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run Phase 1.5 Qwen2.5-7B diagnostic pilot.")
     parser.add_argument("--config", type=Path, default=Path("configs/sprint_p1.yaml"))
@@ -413,9 +539,14 @@ def main() -> int:
     parser.add_argument("--per-source-n", type=int, default=10)
     parser.add_argument("--max-new-tokens", type=int, default=200)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--rescore-only", action="store_true")
     args = parser.parse_args()
 
     cfg = load_sprint_config(args.config)
+    if args.rescore_only:
+        report = rescore_pilot_logs(cfg=cfg, facts_path=args.facts_path, runs_dir=args.runs_dir)
+        print(json.dumps(report, indent=2))
+        return 0
     if not bool(cfg.get("gates", {}).get("g0_locked", False)):
         raise RuntimeError("G0 gate is not locked in configs/sprint_p1.yaml")
 

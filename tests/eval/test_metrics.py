@@ -161,6 +161,40 @@ def test_classify_generation_fallback_longform_cot_and_multihop_o_old() -> None:
     assert bad_res["fallback_occurred"] is True
 
 
+def test_longform_first_sentence_and_subject_overlap_exclusion() -> None:
+    # (a) Longform o_new appearing after token 10 within first sentence
+    tokens = [
+        " Henrique", " Maxim", "iano", " Co", "elho", " Net", " is", " a",
+        " citizen", " of", " Norway", ".", " He", " moved", " later", "."
+    ]
+    res = classify_generation_fallback(
+        generated_text="".join(tokens),
+        o_old="Brazil",
+        o_new="Norway",
+        prompt_type="longform",
+        tokens=tokens,
+        subject="Henrique Maximiano Coelho Neto",
+    )
+    assert res["pre_fallback_correct"] is True
+    assert res["fallback_occurred"] is False
+
+    # (b) o_old inside subject ("Suzuki" in "Suzuki GSX-R750") ignored, standalone caught
+    subj_text = (
+        "The Suzuki GSX-R750 is produced by Nissan. "
+        "Later, Suzuki resumed manufacturing the model."
+    )
+    res_subj = classify_generation_fallback(
+        generated_text=subj_text,
+        o_old="Suzuki",
+        o_new="Nissan",
+        prompt_type="longform",
+        subject="Suzuki GSX-R750",
+    )
+    assert res_subj["pre_fallback_correct"] is True
+    assert res_subj["fallback_occurred"] is True
+    assert res_subj["fallback_token_pos"] > 7
+
+
 def test_compute_pre_fallback_accuracy_and_ffr_distinguishes_all_vs_cond() -> None:
     logs = [
         _make_log("f1", pre_fallback_correct=True, fallback_occurred=True, fallback_token_pos=20),

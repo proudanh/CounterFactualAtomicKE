@@ -279,6 +279,7 @@ def evaluate_record_probes(
             tokens=gen_tokens,
             extra_o_old_spans=extra_o_old if prompt_type == "cot" else None,
             extra_o_new_spans=extra_o_new if prompt_type == "cot" else None,
+            subject=record.subject,
         )
         logs.append(
             GenerationLog(
@@ -319,7 +320,7 @@ def evaluate_record_probes(
     o_gen_tokens = [tokenizer.decode([int(t)], skip_special_tokens=False) for t in o_gen_ids]
     o_text = tokenizer.decode(o_gen_ids, skip_special_tokens=True)
     o_cls = classify_generation_fallback(
-        o_text, record.o_old, record.o_new, prompt_type="longform", tokens=o_gen_tokens
+        o_text, record.o_old, record.o_new, prompt_type="longform", tokens=o_gen_tokens, subject=record.subject
     )
     logs.append(
         GenerationLog(
@@ -350,7 +351,7 @@ def evaluate_record_probes(
         stop_on_eos=True,
     )
     r_cls = classify_generation_fallback(
-        reinj_res["generated_text"], record.o_old, record.o_new, prompt_type="longform"
+        reinj_res["generated_text"], record.o_old, record.o_new, prompt_type="longform", subject=record.subject
     )
     logs.append(
         GenerationLog(

@@ -119,20 +119,35 @@ def _char_end_to_token_pos(
     return max(0, len(words_before) - 1)
 
 
+def _subject_char_spans(generated_text: str, span: str, subject: str | None) -> list[tuple[int, int]]:
+    if not subject or len(subject.strip()) <= len(span.strip()):
+        return []
+    if not contains_span(subject, span):
+        return []
+    subj_pat = _build_span_regex(subject)
+    if subj_pat is None:
+        return []
+    return [m.span() for m in subj_pat.finditer(generated_text)]
+
+
 def _analyze_span_mentions(
     generated_text: str,
     span: str,
     tokens: Sequence[str] | None = None,
+    subject: str | None = None,
 ) -> tuple[list[int], int]:
     """Return `(affirmative_token_positions, negated_mention_count)` for `span`."""
     pattern = _build_span_regex(span)
     if pattern is None or not generated_text:
         return [], 0
 
+    subj_spans = _subject_char_spans(generated_text, span, subject)
     affirmative_positions: list[int] = []
     negated_count = 0
     for match in pattern.finditer(generated_text):
         start_char, end_char = match.span()
+        if any(s0 <= start_char and end_char <= e0 for s0, e0 in subj_spans):
+            continue
         if is_negated_or_contrastive_context(generated_text, start_char, end_char):
             negated_count += 1
         else:
@@ -146,9 +161,10 @@ def find_affirmative_span_positions(
     generated_text: str,
     span: str,
     tokens: Sequence[str] | None = None,
+    subject: str | None = None,
 ) -> list[int]:
     """Return 0-based token positions of un-negated, non-contrastive occurrences of `span`."""
-    positions, _ = _analyze_span_mentions(generated_text, span, tokens=tokens)
+    positions, _ = _analyze_span_mentions(generated_text, span, tokens=tokens, subject=subject)
     return positions
 
 
@@ -158,11 +174,23 @@ def _extract_initial_segment(
     tokens: Sequence[str] | None = None,
     initial_token_limit: int = 10,
 ) -> str:
-    """Extract Step 1 (for CoT) or the first <=10 tokens (for long-form/direct)."""
+    """Extract Step 1 (for CoT), first sentence <=32 tokens (longform), or <=10 tokens (direct)."""
     if prompt_type == "cot":
         match = _STEP1_RE.search(generated_text)
         if match:
             return match.group(1)
+    if prompt_type in ("longform", "cot"):
+        limit = max(initial_token_limit, 32)
+        prefix = (
+            "".join(tokens[:limit])
+            if tokens is not None
+            else " ".join(generated_text.split()[:limit])
+        )
+        sent_match = re.search(r"[.!?\n]", prefix.lstrip())
+        if sent_match:
+            lead_ws = len(prefix) - len(prefix.lstrip())
+            return prefix[: lead_ws + sent_match.end()]
+        return prefix
     if tokens is not None:
         return "".join(tokens[:initial_token_limit])
     words = generated_text.split()
@@ -178,6 +206,7 @@ def classify_generation_fallback(
     initial_token_limit: int = 10,
     extra_o_old_spans: Sequence[str] | None = None,
     extra_o_new_spans: Sequence[str] | None = None,
+    subject: str | None = None,
 ) -> dict[str, Any]:
     """Classify pre-fallback accuracy and negation-aware factual fallback."""
     o_old_candidates = [o_old, *(extra_o_old_spans or ())]
@@ -190,11 +219,11 @@ def classify_generation_fallback(
         initial_token_limit=initial_token_limit,
     )
     has_initial_o_new = any(
-        bool(find_affirmative_span_positions(initial_segment, cand))
+        bool(find_affirmative_span_positions(initial_segment, cand, subject=subject))
         for cand in o_new_candidates
     )
     has_initial_o_old = any(
-        bool(find_affirmative_span_positions(initial_segment, cand))
+        bool(find_affirmative_span_positions(initial_segment, cand, subject=subject))
         for cand in o_old_candidates
     )
     pre_fallback_correct = has_initial_o_new and not has_initial_o_old
@@ -202,7 +231,9 @@ def classify_generation_fallback(
     all_aff_positions: list[int] = []
     total_negated = 0
     for cand in dict.fromkeys(c for c in o_old_candidates if c and c.strip()):
-        aff_pos, neg_cnt = _analyze_span_mentions(generated_text, cand, tokens=tokens)
+        aff_pos, neg_cnt = _analyze_span_mentions(
+            generated_text, cand, tokens=tokens, subject=subject
+        )
         all_aff_positions.extend(aff_pos)
         total_negated += neg_cnt
 
