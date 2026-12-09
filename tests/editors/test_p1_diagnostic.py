@@ -102,7 +102,7 @@ def test_run_p1_diagnostic_pipeline_and_resume_idempotency(
     assert "base_locality" in summary1
     assert set(summary1["baselines_longform"].keys()) == {"alphaedit", "anyedit", "alphaedit_overtone"}
     assert set(summary1["interventions_alphaedit_overtone"].keys()) >= {
-        "oracle_decoding_gt10",
+        "oracle_suppression_gt10",
         "subject_reinjection",
         "residual_erase_old_late",
     }

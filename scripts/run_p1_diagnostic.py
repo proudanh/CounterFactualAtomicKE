@@ -543,7 +543,7 @@ def run_p1_diagnostic_pipeline(
             s_cls = _classify_row(s_txt, rec, tokens=s_toks)
 
             new_rows = [
-                GenerationLog(rec.fact_id, model_key, "alphaedit_overtone", "longform", "oracle_decoding_gt10", lf_prompt, o_txt, len(o_ids), o_cls["pre_fallback_correct"], o_cls["exact_o_old_fallback"], o_cls["fallback_token_pos"], None),
+                GenerationLog(rec.fact_id, model_key, "alphaedit_overtone", "longform", "oracle_suppression_gt10", lf_prompt, o_txt, len(o_ids), o_cls["pre_fallback_correct"], o_cls["exact_o_old_fallback"], o_cls["fallback_token_pos"], None),
                 GenerationLog(rec.fact_id, model_key, "alphaedit_overtone", "longform", "subject_reinjection", lf_prompt, r_res["generated_text"], int(r_res["generated_tokens"]), r_cls["pre_fallback_correct"], r_cls["exact_o_old_fallback"], r_cls["fallback_token_pos"], None),
                 GenerationLog(rec.fact_id, model_key, "alphaedit_overtone", "longform", "residual_erase_old_late", lf_prompt, s_txt, len(s_ids), s_cls["pre_fallback_correct"], s_cls["exact_o_old_fallback"], s_cls["fallback_token_pos"], None),
             ]
@@ -564,7 +564,7 @@ def run_p1_diagnostic_pipeline(
             "longform",
             "none",
         ),
-        "oracle_decoding_gt10": _summarize_rich_logs(interv_logs, records_by_id, overtone_norms, base_loc_acc, "longform", "oracle_decoding_gt10"),
+        "oracle_suppression_gt10": _summarize_rich_logs(interv_logs, records_by_id, overtone_norms, base_loc_acc, "longform", "oracle_suppression_gt10"),
         "subject_reinjection": _summarize_rich_logs(interv_logs, records_by_id, overtone_norms, base_loc_acc, "longform", "subject_reinjection"),
         "residual_erase_old_late": _summarize_rich_logs(interv_logs, records_by_id, overtone_norms, base_loc_acc, "longform", "residual_erase_old_late"),
         "localized_late_layers": late_layers,
