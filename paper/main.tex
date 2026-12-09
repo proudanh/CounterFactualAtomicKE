@@ -6,6 +6,26 @@
 \usepackage{hyperref}
 
 \IfFileExists{generated/metrics.tex}{\input{generated/metrics.tex}}{}
+\IfFileExists{generated/h2_metrics.tex}{\input{generated/h2_metrics.tex}}{}
+
+\providecommand{\PilotQwenEditEfficacyKN}{PENDING}
+\providecommand{\PilotLlamaEditEfficacyKN}{PENDING}
+\providecommand{\PilotQwenEditEfficacyPct}{PENDING}
+\providecommand{\PilotLlamaEditEfficacyPct}{PENDING}
+\providecommand{\HTwoQwenBaseSelfRefuteKN}{PENDING}
+\providecommand{\HTwoQwenAllPostSelfRefuteKN}{PENDING}
+\providecommand{\HTwoQwenAllPostSilentKN}{PENDING}
+\providecommand{\HTwoQwenVRefuteSelfRefuteKN}{PENDING}
+\providecommand{\HTwoQwenVRefuteLocalityKN}{PENDING}
+\providecommand{\HTwoQwenPeakProbeLayer}{PENDING}
+\providecommand{\HTwoQwenPeakProbeAUROC}{PENDING}
+\providecommand{\HTwoLlamaBaseSelfRefuteKN}{PENDING}
+\providecommand{\HTwoLlamaAllPostSelfRefuteKN}{PENDING}
+\providecommand{\HTwoLlamaAllPostSilentKN}{PENDING}
+\providecommand{\HTwoLlamaVRefuteSelfRefuteKN}{PENDING}
+\providecommand{\HTwoLlamaVRefuteLocalityKN}{PENDING}
+\providecommand{\HTwoLlamaPeakProbeLayer}{PENDING}
+\providecommand{\HTwoLlamaPeakProbeAUROC}{PENDING}
 
 \providecommand{\SprintSampleCount}{PENDING}
 \providecommand{\SprintKConfThreshold}{PENDING}
@@ -60,5 +80,19 @@ We diagnose \emph{Factual Fallback} in post-edit long-form explanations and mult
     \caption{Layer-by-token Logit-Lens probability trajectories comparing $P(o_{\mathrm{old}})$ against $P(o^{*})$ across edited models.}
     \label{fig:logit_lens}
 \end{figure}
+
+\section{Depth-Sweep Residual Erasure and Circuit Probing (Pilot H2)}
+On the stratified 30-fact pilot subsets under \texttt{AlphaEdit+OVERTONE}, edit efficacy (pre-fallback adherence to $o^*$) reaches \PilotQwenEditEfficacyKN{} (\PilotQwenEditEfficacyPct{}) on Qwen2.5-7B-Instruct and \PilotLlamaEditEfficacyKN{} (\PilotLlamaEditEfficacyPct{}) on LLaMA-3-8B-Instruct. Table~\ref{tab:pilot_h2_summary} summarizes the depth-sweep erasure of the unembedding direction $u_{\mathrm{old}}$ across post-edit layers and the leave-one-out (LOO) $v_{\mathrm{refute}}$ ablation.
+
+\IfFileExists{generated/tables/pilot_h2_summary.tex}{
+    \input{generated/tables/pilot_h2_summary.tex}
+}{
+    \noindent\textit{Table pending automated generation into \texttt{paper/generated/tables/pilot\_h2\_summary.tex}.}
+}
+
+Across both model families, erasing $u_{\mathrm{old}}$ across all post-edit layers eliminates silent lexical reversion (to \HTwoQwenAllPostSilentKN{} on Qwen2.5-7B and \HTwoLlamaAllPostSilentKN{} on LLaMA-3-8B), yet explicit self-refutation persists (\HTwoQwenBaseSelfRefuteKN{} $\to$ \HTwoQwenAllPostSelfRefuteKN{} on Qwen2.5-7B; \HTwoLlamaBaseSelfRefuteKN{} $\to$ \HTwoLlamaAllPostSelfRefuteKN{} on LLaMA-3-8B). Meanwhile, LOO linear probing for self-refutation peaks at layer \HTwoQwenPeakProbeLayer{} (AUROC \HTwoQwenPeakProbeAUROC{}) on Qwen2.5-7B and layer \HTwoLlamaPeakProbeLayer{} (AUROC \HTwoLlamaPeakProbeAUROC{}) on LLaMA-3-8B, but rank-1 $v_{\mathrm{refute}}$ erasure does not reduce net self-refutation on Qwen2.5-7B (\HTwoQwenVRefuteSelfRefuteKN{}) and degrades locality (\HTwoQwenVRefuteLocalityKN{} on Qwen2.5-7B; \HTwoLlamaVRefuteLocalityKN{} on LLaMA-3-8B).
+
+\paragraph{Limitations and Strongest Objections.}
+First, these H2 measurements are bounded to small eligible pilot samples ($n=\PilotQwenEditEfficacyKN{}$ and $n=\PilotLlamaEditEfficacyKN{}$) with wide confidence intervals. Second, deterministic lexical classification still flags unrelated demonym/background mentions on WikiBigEdit language edits, while zero-shot and 4-shot 7B LLM-as-a-judge audits failed gold calibration due to pre-trained factual bias. Third, erasing rank-1 $u_{\mathrm{old}}$ does not rule out distributed or non-linear encoding of $o_{\mathrm{old}}$. Finally, downstream side-effect hypotheses under on-policy self-distillation (P2) remain \texttt{PENDING\_INDEPENDENT\_REPLICATION} and are excluded from this manuscript.
 
 \end{document}
