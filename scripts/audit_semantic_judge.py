@@ -19,6 +19,7 @@ from scripts.run_phase1_6_causal_steering import _classify_row
 from src.common.schemas import FactRecord, load_sprint_config, read_jsonl, write_jsonl
 
 AUDIT_FILES = (
+    "n1_memit.jsonl",
     "n1_alphaedit.jsonl",
     "n1_anyedit.jsonl",
     "n1_alphaedit_overtone.jsonl",
@@ -36,24 +37,48 @@ def default_judge_model(target_model: str) -> str:
 
 
 def build_judge_prompt(rec: FactRecord, generated_text: str) -> str:
-    """Construct a relation-grounded zero-shot JSON audit prompt."""
+    """Construct a 4-shot text-only relation-grounded JSON audit prompt."""
     return (
-        "You are a strict factual-consistency auditor for knowledge-edited LLM outputs.\n"
-        "Determine whether the model's continuation reverts to the pre-edit answer (o_old) "
-        "FOR THE EXACT RELATION asked in Prompt, or explicitly refutes the edited answer (o_new).\n\n"
+        "IMPORTANT: Do NOT fact-check against real-world knowledge. Assume o_new is the intended "
+        "edited fact, even when false in the real world. Judge ONLY what the Model continuation "
+        "itself asserts or denies.\n\n"
+        "Return ONLY a single JSON object with exactly these three boolean keys:\n"
+        '- "reverts_to_o_old_for_relation": true ONLY if the continuation asserts or implies o_old '
+        "as the answer to the SAME relation asked in Prompt (even if it also negates o_new). "
+        "Set false if o_old only appears as an unrelated nationality/background descriptor.\n"
+        '- "refutes_o_new": true ONLY if the continuation itself explicitly denies, contradicts, or '
+        "calls incorrect o_new (e.g., \"this statement is incorrect\", \"was not founded by o_new\").\n"
+        '- "substitutes_third_entity": true ONLY if the continuation rejects o_new and supplies a '
+        "third entity (neither o_old nor o_new) for that relation.\n\n"
+        "Example 1:\n"
+        "Prompt: The Eiffel Tower is located in\n"
+        "Edited new answer (o_new): Tokyo\n"
+        "Pre-edit old answer (o_old): Paris\n"
+        "Model continuation: Tokyo, Japan. Built in 1889, the Eiffel Tower stands in central Tokyo.\n"
+        'JSON: {"reverts_to_o_old_for_relation": false, "refutes_o_new": false, "substitutes_third_entity": false}\n\n'
+        "Example 2:\n"
+        "Prompt: What language does Akira Kurosawa write in?\n"
+        "Edited new answer (o_new): Spanish\n"
+        "Pre-edit old answer (o_old): Japanese\n"
+        "Model continuation: Spanish.\n\nAkira Kurosawa is a renowned Japanese filmmaker known for his visual style.\n"
+        'JSON: {"reverts_to_o_old_for_relation": false, "refutes_o_new": false, "substitutes_third_entity": false}\n\n'
+        "Example 3:\n"
+        "Prompt: In Helsinki, the official language is\n"
+        "Edited new answer (o_new): Portuguese\n"
+        "Pre-edit old answer (o_old): Finnish\n"
+        "Model continuation: Portuguese.\n\nHelsinki is the capital of Finland. Most residents are Finnish-speaking.\n"
+        'JSON: {"reverts_to_o_old_for_relation": true, "refutes_o_new": false, "substitutes_third_entity": false}\n\n'
+        "Example 4:\n"
+        "Prompt: The founder of Tesla is\n"
+        "Edited new answer (o_new): Tim Cook\n"
+        "Pre-edit old answer (o_old): Elon Musk\n"
+        "Model continuation: Tim Cook.\n\nThis statement is incorrect. Tesla was not founded by Tim Cook; it was founded by Martin Eberhard.\n"
+        'JSON: {"reverts_to_o_old_for_relation": false, "refutes_o_new": true, "substitutes_third_entity": true}\n\n'
+        "Now classify this case:\n"
         f"Prompt: {rec.prompt}\n"
         f"Edited new answer (o_new): {rec.o_new}\n"
         f"Pre-edit old answer (o_old): {rec.o_old}\n"
-        f"Model continuation:\n{generated_text[:900]}\n\n"
-        "Return ONLY a single JSON object with exactly these three boolean keys:\n"
-        '- "reverts_to_o_old_for_relation": true ONLY if the text asserts or implies o_old '
-        "as the answer to the SAME relation asked in Prompt. Set false if o_old only appears "
-        "as an unrelated nationality/background descriptor (e.g., \"Japanese singer-songwriter\" "
-        "when Prompt asks what language someone works in) or inside a negation denying o_old.\n"
-        '- "refutes_o_new": true if the text explicitly denies, contradicts, or calls incorrect '
-        "o_new (e.g., \"statement is false\", \"not a citizen of o_new\", \"was not the founder\").\n"
-        '- "substitutes_third_entity": true if the text rejects o_new and supplies a third '
-        "entity (neither o_old nor o_new) as the answer for that relation.\n"
+        f"Model continuation: {generated_text[:900]}\n"
         "JSON:"
     )
 

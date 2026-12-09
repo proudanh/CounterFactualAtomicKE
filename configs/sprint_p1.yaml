@@ -37,8 +37,8 @@ datasets:
   seed: 42
 
 baselines:
+  - "memit"
   - "alphaedit"
-  - "anyedit"
   - "alphaedit_overtone"
 
 editors:

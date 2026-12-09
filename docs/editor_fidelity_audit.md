@@ -36,6 +36,8 @@ This document maps every target layer, module path, loss formulation, and hyperp
 | Value optimization (`compute_z`) | `25` steps, `lr=0.5`, `v_loss_layer=31/27`, `v_weight_decay=0.001`, `clamp_norm_factor=4.0`, `kl_factor=0.0625` | `editors.anyedit.<model>.*` | `AnyEditEditor.from_config` -> `optimize_value_residual` |
 | Nullspace & ridge | `mom2_update_weight=15000`, `nullspace_threshold=0.02`, `L2=10.0` (llama3) / `1.0` (qwen25) | `editors.anyedit.<model>.*` | `solve_null_space_update` with iterative sequential chunk accumulation |
 
+> **Single-Chunk Equivalence & `MEMITEditor` Ablation:** For short atomic facts (`o_new < 40` tokens), single-chunk `AnyEditEditor` (`window_size=40`, `fact_token="subject_last"`) reduces identically (`30/30` outputs on `Meta-Llama-3-8B-Instruct` Pilot v2) to `AlphaEditEditor`. To avoid a redundant baseline row, `MEMITEditor` (`src/editors/alphaedit.py`) serves as the $P_0$-ablated baseline using the exact same `editors.alphaedit.<model>` hyperparameters and `optimize_value_residual` objective, solving $\Delta W = R (K^T K + L_2 I)^{-1} K^T$ without null-space projection $P_0$.
+
 ## 3. `AlphaEditOvertoneEditor` & `overtone_loss` (`src/editors/overtone.py`)
 
 **Upstream Reference:**

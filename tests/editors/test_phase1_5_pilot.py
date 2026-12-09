@@ -61,7 +61,7 @@ def test_run_phase1_5_pilot_end_to_end(
     )
     assert report["status"] == "PHASE1_5_PILOT_COMPLETE"
     assert report["pilot_n"] == 3
-    assert set(report["n1_longform"].keys()) == {"alphaedit", "anyedit", "alphaedit_overtone"}
+    assert set(report["n1_longform"].keys()) == {"memit", "alphaedit", "alphaedit_overtone"}
     assert set(report["sequential_alphaedit_longform"].keys()) == {"k2", "k4"}
     assert "verdict" in report["gates"]
     assert (runs_dir / "pilot_report.json").exists()

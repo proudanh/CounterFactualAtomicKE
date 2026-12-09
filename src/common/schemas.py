@@ -9,7 +9,7 @@ from typing import Any
 import yaml
 
 VALID_SOURCES = frozenset({"counterfact", "mquake", "wikibigedit", "unkebench"})
-VALID_METHODS = frozenset({"alphaedit", "anyedit", "alphaedit_overtone"})
+VALID_METHODS = frozenset({"memit", "alphaedit", "anyedit", "alphaedit_overtone"})
 VALID_PROMPT_TYPES = frozenset({"longform", "cot", "direct_recall", "locality"})
 VALID_INTERVENTIONS = frozenset(
     {"none", "subject_reinjection", "oracle_suppression_gt10", "residual_erase_old_late"}

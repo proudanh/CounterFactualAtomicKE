@@ -604,3 +604,30 @@ class AlphaEditEditor(BaseEditor):
             target_h_goals=target_h_goals,
             projectors=projectors,
         )
+
+
+class MEMITEditor(AlphaEditEditor):
+    """MEMIT baseline: ridge-regularized multi-layer solve without null-space projection."""
+
+    name: str = "memit"
+
+    def edit(
+        self,
+        model: nn.Module,
+        tokenizer: Any,
+        records: list[FactRecord],
+        preserved_prompts: list[str] | None = None,
+        precomputed_projectors: dict[int, torch.Tensor | FactoredNullProjector] | None = None,
+        batch_size: int | None = None,
+        **kwargs: Any,
+    ) -> dict[str, torch.Tensor]:
+        del preserved_prompts, precomputed_projectors
+        return super().edit(
+            model=model,
+            tokenizer=tokenizer,
+            records=records,
+            preserved_prompts=None,
+            precomputed_projectors=None,
+            batch_size=batch_size,
+            **kwargs,
+        )

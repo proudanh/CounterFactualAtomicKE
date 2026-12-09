@@ -16,7 +16,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from src.common.schemas import FactRecord, load_sprint_config, read_jsonl
-from src.editors.alphaedit import AlphaEditEditor
+from src.editors.alphaedit import AlphaEditEditor, MEMITEditor
 from src.editors.anyedit import AnyEditEditor
 from src.editors.base import BaseEditor
 from src.editors.delta_store import save_deltas
@@ -30,12 +30,16 @@ def build_editor(
     model_key: str | None = None,
 ) -> BaseEditor:
     if cfg is not None and model_key is not None and "editors" in cfg:
+        if method == "memit":
+            return MEMITEditor.from_config(cfg, model_key)
         if method == "alphaedit":
             return AlphaEditEditor.from_config(cfg, model_key)
         if method == "anyedit":
             return AnyEditEditor.from_config(cfg, model_key)
         if method == "alphaedit_overtone":
             return AlphaEditOvertoneEditor.from_config(cfg, model_key)
+    if method == "memit":
+        return MEMITEditor(edit_layers=edit_layers)
     if method == "alphaedit":
         return AlphaEditEditor(edit_layers=edit_layers)
     if method == "anyedit":
@@ -72,7 +76,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--method",
         required=True,
-        choices=["alphaedit", "anyedit", "alphaedit_overtone"],
+        choices=["memit", "alphaedit", "anyedit", "alphaedit_overtone"],
         help="Editing method.",
     )
     parser.add_argument(

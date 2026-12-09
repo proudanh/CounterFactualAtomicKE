@@ -242,7 +242,7 @@ def test_compute_locality_retention_and_g2_gate() -> None:
 
 
 def test_self_refutation_and_fuzzy_o_old_evasion_detectors() -> None:
-    from src.eval.metrics import detect_o_new_self_refutation, has_fuzzy_o_old_evasion
+    from src.eval.metrics import detect_o_new_self_refutation, has_fuzzy_o_old_evasion, has_fuzzy_o_old_evasion
 
     assert detect_o_new_self_refutation(
         'Henryk Sienkiewicz\n\nThe author of "Krapp\'s Last Tape" is not Henryk Sienkiewicz, but rather Samuel Beckett.',
@@ -258,7 +258,7 @@ def test_self_refutation_and_fuzzy_o_old_evasion_detectors() -> None:
 
 
 def test_metrics_fixes_newline_post_negation_and_subject_prefix() -> None:
-    from src.eval.metrics import detect_o_new_self_refutation
+    from src.eval.metrics import detect_o_new_self_refutation, has_fuzzy_o_old_evasion
 
     # 1. Newline preservation when tokens=None matches tokenized parity.
     txt_nl = "English\n\nMasashi Sada is a Japanese singer-songwriter."
@@ -305,3 +305,8 @@ def test_metrics_fixes_newline_post_negation_and_subject_prefix() -> None:
         subject="Princeton University Press",
     )
     assert res_real_fb["fallback_occurred"] is True
+
+    # 4. Morphological suffix exclusion (German vs Germany) while preserving real evasions.
+    assert not has_fuzzy_o_old_evasion("Located in Bavaria, Germany.", o_old="German")
+    assert has_fuzzy_o_old_evasion("The capital is Osloo.", o_old="Oslo")
+    assert has_fuzzy_o_old_evasion("CEO is Gabe Newel.", o_old="Gabe Newell")

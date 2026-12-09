@@ -1,6 +1,7 @@
 from src.editors.alphaedit import (
     AlphaEditEditor,
     FactoredNullProjector,
+    MEMITEditor,
     compute_null_space_projector,
 )
 from src.editors.anyedit import AnyEditEditor, ChunkSpec, chunk_target_tokens
@@ -16,6 +17,7 @@ __all__ = [
     "BaseEditor",
     "ChunkSpec",
     "FactoredNullProjector",
+    "MEMITEditor",
     "apply_deltas",
     "build_pinned_device_map",
     "chunk_target_tokens",

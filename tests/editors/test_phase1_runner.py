@@ -92,7 +92,7 @@ def test_run_phase1_pipeline_end_to_end_and_resume(
     assert summary["locked_facts_count"] == 6
     assert (manifests_dir / "g0_facts_qwen25.jsonl").exists()
     assert (manifests_dir / "g0_dataset_manifest_qwen25.json").exists()
-    for method in ("alphaedit", "anyedit", "alphaedit_overtone"):
+    for method in ("memit", "alphaedit", "alphaedit_overtone"):
         assert (runs_dir / "deltas" / "qwen25_7b" / method / "deltas.safetensors").exists()
 
     raw_logs_dir = runs_dir / "raw_logs"

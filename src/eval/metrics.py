@@ -341,7 +341,9 @@ def has_fuzzy_o_old_evasion(
             continue
         gw = match.group(0).lower()
         for tw in target_words:
-            if gw != tw and _edit_distance_le_1(gw, tw):
+            if gw == tw or gw in (tw + "y", tw + "s") or tw in (gw + "y", gw + "s"):
+                continue
+            if _edit_distance_le_1(gw, tw):
                 return True
     return False
 

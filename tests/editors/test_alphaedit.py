@@ -287,3 +287,27 @@ def test_corpus_projector_norm_stats_and_batch_sequential(
     stats = compute_delta_norm_stats(tiny_qwen, deltas)
     assert stats["max_relative_norm_ratio"] > 0.0
     assert len(stats["per_layer"]) == 2
+
+
+def test_memit_ablation_ignores_nullspace_projector(
+    tmp_path: Path, tiny_qwen, tiny_tokenizer, sample_fact_records
+) -> None:
+    from src.editors.alphaedit import AlphaEditEditor, MEMITEditor, load_or_build_corpus_projectors
+
+    p0 = load_or_build_corpus_projectors(
+        model=tiny_qwen,
+        tokenizer=tiny_tokenizer,
+        edit_layers=[0, 1],
+        cache_dir=tmp_path / "cov_memit",
+        model_key="tiny_qwen",
+        null_threshold=1e-4,
+        max_tokens=32,
+        texts=["Paris is the capital of France.", "Tokyo is in Japan."],
+    )
+    assert p0[0].u_0.shape[1] > 0
+
+    ae = AlphaEditEditor([0, 1], num_steps=4, lr=0.1, L2=1e-3, nullspace_threshold=1e-4)
+    me = MEMITEditor([0, 1], num_steps=4, lr=0.1, L2=1e-3, nullspace_threshold=1e-4)
+    d_ae = ae.edit(tiny_qwen, tiny_tokenizer, [sample_fact_records[0]], precomputed_projectors=p0)
+    d_me = me.edit(tiny_qwen, tiny_tokenizer, [sample_fact_records[0]], precomputed_projectors=p0)
+    assert not torch.allclose(d_ae["model.layers.0.mlp.down_proj.weight"], d_me["model.layers.0.mlp.down_proj.weight"])
