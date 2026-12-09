@@ -368,6 +368,8 @@ def run_p1_diagnostic_pipeline(
     else:
         base_loc = measure_base_locality(model, tokenizer, records, device=device)
         base_loc_file.write_text(json.dumps(base_loc, indent=2) + "\n", encoding="utf-8")
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     base_loc_acc = float(base_loc["base_locality_acc"])
 
     edit_layers = [int(x) for x in cfg["models"][model_key]["edit_layers"]]
@@ -382,6 +384,8 @@ def run_p1_diagnostic_pipeline(
         max_tokens=4096,
         texts=corpus_texts,
     )
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     baselines_lf: dict[str, Any] = {}
     baselines_dr: dict[str, Any] = {}
@@ -450,6 +454,8 @@ def run_p1_diagnostic_pipeline(
                     existing_lens = _dedup_lens(existing_lens + steps)
             finally:
                 revert_deltas(model, deltas, originals=originals)
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
 
             if (idx + 1) % 5 == 0 or (idx + 1) == len(records):
                 print(

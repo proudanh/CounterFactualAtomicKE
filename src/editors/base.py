@@ -282,6 +282,8 @@ class BaseEditor(ABC):
 
                 wd_loss = (weight_decay * delta.pow(2).sum() / init_norm_sq).to(loss_device)
                 loss = nll_loss + wd_loss
+                loss.backward()
+                del logits, target_logits, nll_loss, wd_loss, loss
 
                 if essence_tensor is not None and ref_kl_log_probs is not None:
                     active_pos[0] = essence_anchor
@@ -293,9 +295,9 @@ class BaseEditor(ABC):
                         log_target=True,
                         reduction="batchmean",
                     )
-                    loss = loss + kl_loss.to(loss_device)
+                    kl_loss.backward()
+                    del kl_logits, cur_kl_log_probs, kl_loss
 
-                loss.backward()
                 optimizer.step()
 
                 if clamp_norm_factor is not None:

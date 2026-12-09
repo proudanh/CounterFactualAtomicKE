@@ -29,11 +29,6 @@ def build_pinned_device_map(
 
     if free_vram_gib >= 14.8:
         device_map = {f"model.layers.{layer_idx}": 0 for layer_idx in range(num_layers)}
-        if num_layers >= 32 and free_vram_gib < 16.5:
-            edit_set = {int(l) for l in edit_layers}
-            for mid in range(12, 17):
-                if mid not in edit_set:
-                    device_map[f"model.layers.{mid}"] = "cpu"
         device_map["model.embed_tokens"] = 0
         device_map["model.norm"] = 0
         device_map["lm_head"] = 0
