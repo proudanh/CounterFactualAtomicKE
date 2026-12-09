@@ -40,3 +40,9 @@
 - [ ] **Step 1:** Check `nvidia-smi` (`>= 14.8 GiB` free) and run `scripts/smoke_test_efficacy.py --backend hf --model llama3_8b --min-efficacy 0.90`.
 - [ ] **Step 2:** Run `scripts/run_p1_diagnostic.py --model llama3_8b --runs-dir runs/p1_diag_llama3_pilot30 --per-source-n 10 --logit-lens-limit 30 --resume`.
 - [ ] **Step 3:** Inspect `runs/p1_diag_llama3_pilot30/metrics_summary.json` and raw fallback/intervention texts, then hand back via `enter_plan_mode` for `/dual-research` + `/anti-sycophancy` Gate 1 review before Experiment 2 (`Qwen2.5-7B` 300) or Experiment 3 (`LLaMA-3-8B` 300).
+
+## H2 Pre-Registration Addendum (2026-12-09)
+- **Fixed test set (`n=43`):** `20` Qwen2.5-7B (`runs/phase1_6_causal/generations.jsonl`) + `23` LLaMA-3-8B (`runs/p1_diag_llama3_pilot30_v2/n1_alphaedit_overtone.jsonl`) eligible `alphaedit_overtone` longform cases.
+- **2A (`M3` — `o_old`-independent `v_refute`):** `erase_u_old_all_post` retains `>= 60%` of baseline `o_new_self_refutation` AND LOO `erase_v_refute_loo` reduces self-refutation by `>= 50%` with `distinct_2 >= 0.80`.
+- **2B (`M2` — two-stage Mid vs Late):** `erase_u_old_mid` or `erase_u_old_all_post` reduces self-refutation by `>= 50%` while `erase_u_old_late` reduces it by `< 25%` with `distinct_2 >= 0.80`.
+- **2C (Kill / Pivot):** Neither 2A nor 2B holds, or steering collapses `distinct_2 < 0.70`.

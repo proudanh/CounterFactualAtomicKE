@@ -227,3 +227,15 @@ def test_residual_attractor_steering_context_activates_after_start_step() -> Non
         h_step2 = model(torch.tensor([[7]]))  # step 2 > start_step=1 -> erased dim 0, boosted dim 1
         assert h_step2[0, -1, 0] < 1e-4
         assert h_step2[0, -1, 1] > 0.0
+
+    # custom_dirs overrides u_old per layer after start_step
+    v_custom = torch.zeros(8)
+    v_custom[0] = 1.0
+    with ResidualAttractorSteeringContext(
+        model, tok, o_old="Paris", o_new="Berlin", layers=[0, 1], start_step=0, alpha_old=1.0, beta_new=0.0,
+        custom_dirs={0: v_custom, 1: v_custom},
+    ):
+        h0 = model(torch.tensor([[1, 2, 3]]))  # step 0 <= start_step=0 -> untouched
+        assert torch.isclose(h0[0, -1, 0], torch.tensor(3.0))
+        h1 = model(torch.tensor([[7]]))  # step 1 > start_step=0 -> erased dim 0
+        assert h1[0, -1, 0] < 1e-4

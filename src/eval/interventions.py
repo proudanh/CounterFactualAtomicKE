@@ -192,12 +192,17 @@ class ResidualAttractorSteeringContext:
         start_step: int = 5,
         alpha_old: float = 1.0,
         beta_new: float = 0.0,
+        custom_dirs: dict[int, torch.Tensor] | None = None,
     ) -> None:
         self.model = model
         self.layers = [int(x) for x in layers]
         self.start_step = int(start_step)
         self.alpha_old = float(alpha_old)
         self.beta_new = float(beta_new)
+        self.custom_dirs = {
+            int(k): v.detach().float() / v.detach().float().norm().clamp(min=1e-8)
+            for k, v in custom_dirs.items()
+        } if custom_dirs is not None else None
         self._handles: list[Any] = []
         self._step = -1
 
@@ -226,7 +231,7 @@ class ResidualAttractorSteeringContext:
         for layer_idx in self.layers:
             mod = layer_list[layer_idx]
 
-            def _make_hook(is_first: bool):
+            def _make_hook(lyr: int, is_first: bool):
                 def _hook(_mod: Any, _inp: Any, out: Any) -> Any:
                     hs = out[0] if isinstance(out, tuple) else out
                     if is_first:
@@ -237,8 +242,13 @@ class ResidualAttractorSteeringContext:
                     if self._step <= self.start_step:
                         return out
                     h_last = hs[:, -1, :].float()
-                    if self.u_old is not None and self.alpha_old != 0.0:
-                        u_o = self.u_old.to(device=h_last.device, dtype=torch.float32)
+                    erase_vec = (
+                        self.custom_dirs[lyr]
+                        if self.custom_dirs is not None and lyr in self.custom_dirs
+                        else self.u_old
+                    )
+                    if erase_vec is not None and self.alpha_old != 0.0:
+                        u_o = erase_vec.to(device=h_last.device, dtype=torch.float32)
                         proj = torch.clamp((h_last * u_o).sum(dim=-1, keepdim=True), min=0.0)
                         h_last = h_last - self.alpha_old * proj * u_o
                     if self.u_new is not None and self.beta_new != 0.0:
@@ -253,7 +263,7 @@ class ResidualAttractorSteeringContext:
 
                 return _hook
 
-            self._handles.append(mod.register_forward_hook(_make_hook(layer_idx == first_layer)))
+            self._handles.append(mod.register_forward_hook(_make_hook(layer_idx, layer_idx == first_layer)))
         return self
 
     def __exit__(self, *_args: Any) -> None:
