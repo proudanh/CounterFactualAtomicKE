@@ -257,7 +257,7 @@ def run_semantic_audit(
             "judge_raw_output": raw_out,
         }
         audited.append(out_row)
-        if (idx + 1) % 20 == 0 or (idx + 1) == len(rows):
+        if (idx + 1) % 10 == 0 or (idx + 1) == len(rows):
             write_jsonl(out_records_path, audited)
             print(f"[SemanticAudit {resolved_judge}] {idx + 1}/{len(rows)}", file=sys.stderr, flush=True)
 
@@ -283,10 +283,11 @@ def _make_hf_judge(hf_id: str) -> Callable[[str], str]:
     from transformers import AutoModelForCausalLM, AutoTokenizer  # type: ignore
 
     tokenizer = AutoTokenizer.from_pretrained(hf_id, use_fast=True)
+    device_map = {"": "cuda:0"} if torch.cuda.is_available() else "auto"
     model = AutoModelForCausalLM.from_pretrained(
         hf_id,
         dtype=torch.bfloat16,
-        device_map="auto",
+        device_map=device_map,
         low_cpu_mem_usage=True,
     )
     model.eval()
