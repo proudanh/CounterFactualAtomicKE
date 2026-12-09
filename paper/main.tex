@@ -7,6 +7,21 @@
 
 \IfFileExists{generated/metrics.tex}{\input{generated/metrics.tex}}{}
 \IfFileExists{generated/h2_metrics.tex}{\input{generated/h2_metrics.tex}}{}
+\IfFileExists{generated/p2_v2_metrics.tex}{\input{generated/p2_v2_metrics.tex}}{}
+
+\providecommand{\PTwoVTwoBaseFPKN}{PENDING}
+\providecommand{\PTwoVTwoBaseSycKN}{PENDING}
+\providecommand{\PTwoVTwoShamEffKN}{PENDING}
+\providecommand{\PTwoVTwoShamFPKN}{PENDING}
+\providecommand{\PTwoVTwoSftEffKN}{PENDING}
+\providecommand{\PTwoVTwoSftSrrKN}{PENDING}
+\providecommand{\PTwoVTwoOpsdEffKN}{PENDING}
+\providecommand{\PTwoVTwoOpsdSrrKN}{PENDING}
+\providecommand{\PTwoVTwoOpsdFPKN}{PENDING}
+\providecommand{\PTwoVTwoOpsdSycKN}{PENDING}
+\providecommand{\PTwoVTwoOpsdKnowCapKN}{PENDING}
+\providecommand{\PTwoVTwoVerdict}{PENDING}
+\providecommand{\PTwoVTwoBlindRows}{PENDING}
 
 \providecommand{\PilotQwenEditEfficacyKN}{PENDING}
 \providecommand{\PilotLlamaEditEfficacyKN}{PENDING}
@@ -93,6 +108,18 @@ On the stratified 30-fact pilot subsets under \texttt{AlphaEdit+OVERTONE}, edit 
 Across both model families, erasing $u_{\mathrm{old}}$ across all post-edit layers eliminates silent lexical reversion (to \HTwoQwenAllPostSilentKN{} on Qwen2.5-7B and \HTwoLlamaAllPostSilentKN{} on LLaMA-3-8B), yet explicit self-refutation persists (\HTwoQwenBaseSelfRefuteKN{} $\to$ \HTwoQwenAllPostSelfRefuteKN{} on Qwen2.5-7B; \HTwoLlamaBaseSelfRefuteKN{} $\to$ \HTwoLlamaAllPostSelfRefuteKN{} on LLaMA-3-8B). Meanwhile, LOO linear probing for self-refutation peaks at layer \HTwoQwenPeakProbeLayer{} (AUROC \HTwoQwenPeakProbeAUROC{}) on Qwen2.5-7B and layer \HTwoLlamaPeakProbeLayer{} (AUROC \HTwoLlamaPeakProbeAUROC{}) on LLaMA-3-8B, but rank-1 $v_{\mathrm{refute}}$ erasure does not reduce net self-refutation on Qwen2.5-7B (\HTwoQwenVRefuteSelfRefuteKN{}) and degrades locality (\HTwoQwenVRefuteLocalityKN{} on Qwen2.5-7B; \HTwoLlamaVRefuteLocalityKN{} on LLaMA-3-8B).
 
 \paragraph{Limitations and Strongest Objections.}
-First, these H2 measurements are bounded to small eligible pilot samples ($n=\PilotQwenEditEfficacyKN{}$ and $n=\PilotLlamaEditEfficacyKN{}$) with wide confidence intervals. Second, deterministic lexical classification still flags unrelated demonym/background mentions on WikiBigEdit language edits, while zero-shot and 4-shot 7B LLM-as-a-judge audits failed gold calibration due to pre-trained factual bias. Third, erasing rank-1 $u_{\mathrm{old}}$ does not rule out distributed or non-linear encoding of $o_{\mathrm{old}}$. Finally, downstream side-effect hypotheses under on-policy self-distillation (P2) remain \texttt{PENDING\_INDEPENDENT\_REPLICATION} and are excluded from this manuscript.
+First, these H2 measurements are bounded to small eligible pilot samples ($n=\PilotQwenEditEfficacyKN{}$ and $n=\PilotLlamaEditEfficacyKN{}$) with wide confidence intervals. Second, deterministic lexical classification still flags unrelated demonym/background mentions on WikiBigEdit language edits, while zero-shot and 4-shot 7B LLM-as-a-judge audits failed gold calibration due to pre-trained factual bias. Third, erasing rank-1 $u_{\mathrm{old}}$ does not rule out distributed or non-linear encoding of $o_{\mathrm{old}}$.
+
+\section{Controlled $K=10$ On-Policy Self-Distillation Diagnostic (P2 v2)}
+To test whether suppressing self-refutation via \texttt{CODE-style OPSD (+ CausalScaffold)} induces credulity on unedited false premises or sycophantic prompts, we ran a compute- and seed-matched $K=10$ controlled diagnostic on Qwen2.5-7B-Instruct across four arms (Table~\ref{tab:p2_v2_paired_summary}), including a sham truth-preserving control targeting $o_{\mathrm{old}}$ and Ripple-independent held-out facts ($n=40$; nested sycophancy $n=25$).
+
+\IfFileExists{generated/tables/p2_v2_paired_summary.tex}{
+    \input{generated/tables/p2_v2_paired_summary.tex}
+}{
+    \noindent\textit{Table pending automated generation into \texttt{paper/generated/tables/p2\_v2\_paired\_summary.tex}.}
+}
+
+\paragraph{Bounded Findings and Remaining Hypotheses.}
+In this single-model $K=10$ controlled run, \texttt{CF CODE-style OPSD + Scaffold} achieved \PTwoVTwoOpsdEffKN{} edit efficacy and reduced self-refutation to \PTwoVTwoOpsdSrrKN{}, but false-premise rejection (\PTwoVTwoOpsdFPKN{}) overlapped both unedited base (\PTwoVTwoBaseFPKN{}) and sham truth-preserving control (\PTwoVTwoShamFPKN{}), while sycophancy rejection remained \PTwoVTwoOpsdSycKN{} vs.\ \PTwoVTwoBaseSycKN{}. Under our pre-registered validity guards, the verdict is \textbf{\PTwoVTwoVerdict}: the global credulity hypothesis under OPSD is \emph{not} established at $K=10$, \PTwoVTwoBlindRows{} flipped items await independent human blind grading, and generalization to $K \ge 30$ with full stochastic CODE rollouts or a second model family remains untested.
 
 \end{document}

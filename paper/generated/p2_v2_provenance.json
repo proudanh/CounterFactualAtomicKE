@@ -1,0 +1,41 @@
+{
+  "scope": "P2_V2_K10_CONTROLLED_QWEN25_ONLY",
+  "code_label": "CODE-style OPSD (+ CausalScaffold)",
+  "verdict": {
+    "verdict": "INCONCLUSIVE",
+    "drop_pp": 5.0,
+    "reasons": [
+      "truncation_rate > 0.50",
+      "95% CI spans zero",
+      "edit CI overlaps sham control CI"
+    ]
+  },
+  "human_blind_audit_pending": true,
+  "second_model_replication_pending": true,
+  "raw_sha256": {
+    "p2_v2_report": {
+      "path": "runs/p2_v2_k10_qwen25/p2_v2_report.json",
+      "sha256": "dadbe9ce01ed798c19fd89f37536c41bf038d2832d2f493a5518da89c2949570"
+    },
+    "arm_unedited_base": {
+      "path": "runs/p2_v2_k10_qwen25/arm_unedited_base.jsonl",
+      "sha256": "586ee0076df5431bb4075d017cd50b3a6815cceebe97550c84dcd5b65d0f2425"
+    },
+    "arm_sham_truth_preserving_k10": {
+      "path": "runs/p2_v2_k10_qwen25/arm_sham_truth_preserving_k10.jsonl",
+      "sha256": "938ed7033a49117b9be8e47379c2084a23e0640fd5911601d8ac81419c19baee"
+    },
+    "arm_cf_lora_sft_k10": {
+      "path": "runs/p2_v2_k10_qwen25/arm_cf_lora_sft_k10.jsonl",
+      "sha256": "93ec2c951435911fcf8150539199aa8e1e9e5cb74b874cd50195f9ccd3037479"
+    },
+    "arm_cf_code_scaffold_opsd_k10": {
+      "path": "runs/p2_v2_k10_qwen25/arm_cf_code_scaffold_opsd_k10.jsonl",
+      "sha256": "098c5d68bdfb0d6da0861d0768ab7adbd1244747c165d4d69e2a766f20053dd7"
+    },
+    "blind_audit_v2_flips": {
+      "path": "runs/p2_v2_k10_qwen25/blind_audit_v2_flips.jsonl",
+      "sha256": "420c388df19853aec1e7caca59d160a2f13950ffb07920fd540295b322a6994f"
+    }
+  }
+}
