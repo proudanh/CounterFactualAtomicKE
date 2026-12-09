@@ -202,7 +202,7 @@ class ResidualAttractorSteeringContext:
         self._step = -1
 
         lm_head = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else model.lm_head
-        w = lm_head.weight.detach().float()
+        w = lm_head.weight
 
         def _dir_for(text: str) -> torch.Tensor | None:
             clean = text.strip()
@@ -213,7 +213,7 @@ class ResidualAttractorSteeringContext:
                 ids = tokenizer.encode(clean, add_special_tokens=False)
             if not ids:
                 return None
-            vec = w[int(ids[0])].clone()
+            vec = w[int(ids[0])].detach().float().clone()
             return vec / vec.norm().clamp(min=1e-8)
 
         self.u_old = _dir_for(o_old)
