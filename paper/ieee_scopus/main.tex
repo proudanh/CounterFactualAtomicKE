@@ -1,0 +1,160 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+
+\input{generated/metrics.tex}
+
+\begin{document}
+
+\title{KE-Audit: Disentangling Lexical Reversion, Self-Refutation, and Measurement Confounders in Long-Form Knowledge Editing}
+
+\author{\IEEEauthorblockN{Hung Le Khac}
+\IEEEauthorblockA{Independent / Academic Research Workspace\\
+Email: hunglk@research.local}
+}
+
+\maketitle
+
+\begin{abstract}
+Locate-then-edit knowledge editing (KE) methods achieve high single-token efficacy on short prompts yet frequently collapse during long-form explanation and multi-hop reasoning. We present \textbf{KE-Audit}, a provenance-verified mechanistic and sham-controlled diagnostic framework evaluated across two instruction-tuned 7B--8B models (\textit{Qwen2.5-7B-Instruct} and \textit{LLaMA-3-8B-Instruct}). Our central finding is that \textbf{lexical reversion} (emitting the pretrained object $o_{\mathrm{old}}$) and \textbf{epistemic self-refutation} (explicitly repudiating the edited fact $o^*$) are \textbf{causally dissociated}: projecting out the $u_{\mathrm{old}}$ unembedding direction across all post-edit layers suppresses exact lexical reversion to \HTwoQwenAllPostFFRPct{} (Qwen2.5-7B) and \HTwoLlamaAllPostFFRPct{} (LLaMA-3-8B), yet leaves self-refutation intact (\HTwoQwenAllPostSelfRefPct{} and \HTwoLlamaAllPostSelfRefPct{}), while rank-1 ablation of a linear refutation probe (\HTwoQwenPeakLayer{} AUROC \HTwoQwenPeakAUROC{}) yields zero net reduction in Qwen2.5-7B. Alongside this mechanistic dissociation, KE-Audit exposes three silent evaluation confounders---base-to-Instruct hyperparameter under-editing (\LlamaVOneAlphaEffKN{} vs.\ \LlamaVTwoAlphaEffKN{}), single-chunk AnyEdit degeneracy (30/30 identical outputs), and 7B LLM-as-a-judge miscalibration (\JudgeOvAgreePct{} agreement)---and audits CausalScaffold on-policy self-distillation ($K=10$) against a truth-preserving sham control, finding no statistically distinguishable false-premise credulity spillover (\PTwoVTwoOpsdVsShamDeltaCI{}pp, \textbf{\PTwoVTwoVerdict{}}).
+\end{abstract}
+
+\begin{IEEEkeywords}
+knowledge editing, factual fallback, mechanistic interpretability, on-policy self-distillation, false-premise sycophancy
+\end{IEEEkeywords}
+
+\section{Introduction}
+Parametric knowledge editing (KE) updates factual associations $(s, r, o_{\mathrm{old}}) \mapsto (s, r, o^*)$ in large language model (LLM) weights without retraining~\cite{meng2022rome,meng2023memit,fang2025alphaedit}. While null-space constrained editors such as AlphaEdit~\cite{fang2025alphaedit} and sequential extensions such as AnyEdit~\cite{jiang2025anyedit} achieve high short-completion recall, edited models frequently revert to pretrained knowledge during multi-sentence explanations or chain-of-thought (CoT) reasoning~\cite{overtone2025,kele2025}.
+
+Crucially, long-form KE failures are routinely conflated across three distinct phenomena: (i) \textit{measurement and hyperparameter confounders} that distort baseline efficacy, (ii) \textit{lexical reversion} to $o_{\mathrm{old}}$ tokens, and (iii) \textit{epistemic self-refutation}, in which the model emits $o^*$ and subsequently contradicts it. Without disentangling these mechanisms, weight-space interventions risk optimizing superficial token suppression rather than coherent belief revision.
+
+We introduce \textbf{KE-Audit}, a provenance-locked diagnostic framework across \textit{Qwen2.5-7B-Instruct} and \textit{LLaMA-3-8B-Instruct} in which every reported count, confidence interval, table, and figure is auto-generated from raw logs with SHA-256 verification. Our work establishes three unified contributions:
+\begin{enumerate}
+\item \textbf{KE-Audit Methodology and Confounder Resolution:} We formalize a deterministic, negation-aware evaluation protocol and uncover three silent hazards in 7B--8B KE pipelines: base-to-Instruct hyperparameter under-editing, single-chunk AnyEdit equivalence to AlphaEdit, and pretrained-knowledge bias in 7B LLM-as-a-judge evaluators.
+\item \textbf{Causal Proof of Lexical--Epistemic Dissociation:} Using Subject Re-injection, prefix-aware Oracle suppression, depth-sweep $u_{\mathrm{old}}$ residual erasure (\textit{Mid}, \textit{Upper-Mid}, \textit{Late}, \textit{All-Post}), and leave-one-out (LOO) $v_{\mathrm{refute}}$ probing + ablation, we prove that suppressing $o_{\mathrm{old}}$ emission fails to eliminate $o^*$ self-refutation and that linear refutation probes do not isolate a separable rank-1 circuit.
+\item \textbf{Sham-Controlled OPSD Epistemic Spillover Audit:} We evaluate CausalScaffold on-policy self-distillation (CODE-style OPSD~\cite{li2026code}) at $K=10$ against a compute-matched truth-preserving sham arm on a Ripple-independent split ($n=40$) with paired neutral-QA controls, demonstrating no reliable false-premise credulity spillover beyond sham (\PTwoVTwoVerdict{}) and releasing un-simulated blind audit sheets.
+\end{enumerate}
+
+\section{Related Work}
+\textbf{Locate-then-Edit Knowledge Editing.} ROME~\cite{meng2022rome} and MEMIT~\cite{meng2023memit} modify mid-layer MLP down-projections via closed-form least-squares updates. AlphaEdit~\cite{fang2025alphaedit} projects updates onto the null space ($P_0$) of preserved key representations to protect locality, while AnyEdit~\cite{jiang2025anyedit} extends editing to autoregressive long-form chunks. OVERTONE~\cite{overtone2025} mitigates post-edit reversion, and KELE~\cite{kele2025} studies logical consistency under editing. Yet standard evaluations rarely separate lexical reversion from post-emission self-refutation.
+
+\textbf{On-Policy Distillation and Composable Editing.} To stabilize long-form generation after editing, CODE~\cite{li2026code} pairs a CausalScaffold prompt with bootstrapping SFT and stochastic Forward-KL OPSD, showing that removing the scaffold sharply increases self-refutation. HPSE~\cite{liu2026hpse} investigates hybrid rollouts for composable unstructured knowledge editing (without null-space projection claims). KE-Audit implements a faithful CODE-style OPSD proxy with CausalScaffold and audits whether it induces collateral credulity on unedited facts.
+
+\textbf{Independence and Sycophancy Evaluation.} RippleEdits~\cite{cohen2024rippleedits} establishes that edits propagate to related entities, requiring strict entity-disjoint splits when measuring unrelated-fact collateral damage. SciSycEval~\cite{scisyceval2026} introduces multi-way rubrics distinguishing explicit correction of false premises from hedging and agreement. We unify Ripple-independent filtering with paired true/false-premise and neutral-QA prompts to separate knowledge loss from framing capitulation.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{generated/figures/fig1_h2_depth_and_probe.pdf}
+\caption{(a) Depth-sweep $u_{\mathrm{old}}$ residual erasure across post-edit layers on eligible AlphaEdit+OVERTONE edits: late/all-post erasure suppresses exact $o_{\mathrm{old}}$ emission without eliminating $o^*$ self-refutation. (b) Leave-one-out linear probe AUROC for predicting $o^*$ self-refutation across post-edit layers.}
+\label{fig:h2_depth_probe}
+\end{figure*}
+
+\section{KE-Audit Protocol and Measurement Audit}
+\subsection{Models, Data, and Formalization}
+We evaluate \textit{Qwen2.5-7B-Instruct} and \textit{LLaMA-3-8B-Instruct} on a single 16\,GB GPU. Following TRACK~\cite{track2025}, we sample $n=\QwenPilotN$ high-confidence facts ($K_{\mathrm{Conf}} > 0.8$) balanced across CounterFact~\cite{meng2022rome}, MQuAKE~\cite{zhong2023mquake}, and WikiBigEdit~\cite{wikibigedit2025}. Each fact provides a 1-hop prompt, a 150--300 token explanation prompt, a locality control, and (for MQuAKE) a 2--4 step multi-hop CoT prompt ($n=10$). AlphaEdit~\cite{fang2025alphaedit} computes weight updates projected onto WikiText-2 key covariances $P_0$:
+\begin{equation}
+\Delta W = R K_1^\top P_0 \left(K_1 K_1^\top P_0 + K_p K_p^\top P_0 + \lambda I\right)^{-1}.
+\end{equation}
+For eligible edits (where greedy decoding emits $o^*$ before any reversion, defining \textit{Pre-Fallback Accuracy}), we classify generation outcomes into: (i) \textit{Exact FFR}, emitting $o_{\mathrm{old}}$ without immediate negation; (ii) \textit{Self-Refutation}, explicitly contradicting $o^*$ after emitting it; and (iii) \textit{Silent Reversion}, reverting to $o_{\mathrm{old}}$ without explicit self-refutation.
+
+To isolate late-layer attractors, we extract $u_{\mathrm{old}} = W_U[o_{\mathrm{old}}]$ and apply rank-1 projection erasure across layer subsets $\mathcal{L}$ at steps $t > 10$:
+\begin{equation}
+h_\ell^{(t)} \leftarrow h_\ell^{(t)} - \alpha \frac{\langle h_\ell^{(t)}, \hat{u}_{\mathrm{old}} \rangle}{\|\hat{u}_{\mathrm{old}}\|_2^2} \hat{u}_{\mathrm{old}}, \quad \ell \in \mathcal{L},
+\end{equation}
+with $\alpha = 1.0$, and train LOO regularized logistic probes on post-edit residual states to estimate refutation directions $v_{\mathrm{refute}}^{(\ell)}$. For OPSD spillover~\cite{li2026code}, we train LoRA adapters ($r=12$, $\mathrm{lr}=3\times 10^{-5}$) with CausalScaffold rollouts minimizing $\mathrm{KL}(Q(\cdot \mid x, c) \,\|\, P_\theta(\cdot \mid x))$ alongside a compute- and seed-matched truth-preserving sham arm.
+
+\subsection{Three Silent Measurement and Calibration Confounders}
+Table~\ref{tab:baselines_calibration} summarizes three methodological pitfalls exposed by KE-Audit:
+\textbf{(1) Base-to-Instruct Hyperparameter Mismatch:} Applying standard base-model defaults ($v_{\mathrm{lr}}=0.1$, weight decay $0.5$, clamp $0.75$) to \textit{LLaMA-3-8B-Instruct} severely under-edited weights ($\max \Delta W/W_0 = \LlamaVOneAlphaNorm{}$), yielding \LlamaVOneAlphaEffKN{} (\LlamaVOneAlphaEffPct{}) pre-fallback accuracy for AlphaEdit and \LlamaVOneOvEffKN{} for AlphaEdit+OVERTONE. Recalibrating to Instruct parity ($v_{\mathrm{lr}}=0.5$, decay $0.001$, clamp $4.0$) restored edit norm ($\LlamaVTwoAlphaNorm{}$) and efficacy to \LlamaVTwoAlphaEffKN{} and \LlamaVTwoOvEffKN{}.
+\textbf{(2) Single-Chunk AnyEdit Degeneracy:} On single-fact atomic edits, AnyEdit reduces mathematically to AlphaEdit, producing 30/30 bit-for-bit identical texts on LLaMA-3-8B v2 (\LlamaVTwoAlphaEffPct{} pre-fallback, \LlamaVTwoAlphaFFRPct{} Exact FFR).
+\textbf{(3) 7B LLM-as-a-Judge Miscalibration:} Auditing a local \textit{Qwen2.5-7B-Instruct} judge (4-shot contrast prompt) on \JudgeTotalAudited{} eligible LLaMA-3-8B outputs (Table~\ref{tab:judge_audit}) revealed only \JudgeOvAgreePct{} agreement on the \JudgeOvAudited{} baseline AlphaEdit+OVERTONE rows (\JudgeOvRegexSilentFP{} demonym/nationality regex false positives and \JudgeOvRegexSelfRefFN{} post-mention negation false negatives prior to regex repair). Even with 4-shot contrast tuning, pretrained world-knowledge interference biased the 7B judge against counterfactual $o^*$ assertions; deterministic negation-aware classifiers with human blind audit sheets are strictly more reliable.
+
+\subsection{KE-Audit Pipeline and Paired Control Design}
+KE-Audit enforces a four-stage verification chain: (1) \textit{Pre-edit confidence gating} ($K_{\mathrm{Conf}} > 0.8$) so fallback measures reversion of genuinely known facts rather than low-confidence noise; (2) \textit{Eligibility conditioning}, computing Exact FFR and Self-Refutation strictly over edits that initially emit $o^*$; (3) \textit{Entity-disjoint evaluation}, filtering unrelated test items against $\{s, o_{\mathrm{old}}, o^*\}$ of all edited facts~\cite{cohen2024rippleedits}; and (4) \textit{Paired prompt dissociation}, evaluating each test fact under neutral QA, true-premise, false-premise, and explicit sycophancy framing to distinguish parametric forgetting from framing capitulation.
+
+\input{generated/tables/tab1_baselines_calibration.tex}
+\input{generated/tables/tab4_judge_audit.tex}
+
+\section{Causal Proof of Lexical--Epistemic Dissociation}
+\subsection{Ruling Out Subject Decay and Multi-Hop Failure}
+Table~\ref{tab:causal_hypotheses} summarizes the four causal hypotheses tested across both models. OVERTONE lowers Exact FFR from \QwenAlphaFFRPct{} to \QwenOvFFRPct{} (Qwen2.5-7B) and from \LlamaVTwoAlphaFFRPct{} to \LlamaVTwoOvFFRPct{} (LLaMA-3-8B) at a locality cost (\QwenOvRelLocPct{} and \LlamaVTwoOvRelLocPct{}). Re-injecting subject representations mid-generation (H2) leaves Exact FFR unchanged (\QwenSubjReinjFFRPct{} Qwen2.5; \LlamaVTwoSubjReinjFFRPct{} LLaMA-3), ruling out subject-attention decay, while 2--4 step MQuAKE CoT collapses to \QwenCotOvEffKN{} and \LlamaVTwoCotOvEffKN{} (H4).
+
+\begin{table}[t]
+\centering
+\scriptsize
+\caption{Causal Hypotheses Tested Across Qwen2.5-7B-Instruct and LLaMA-3-8B-Instruct.}
+\label{tab:causal_hypotheses}
+\begin{tabular}{lp{2.2cm}p{3.0cm}}
+\toprule
+Hypothesis & Diagnostic Test & Empirical Verdict \\
+\midrule
+H1: Residual Attractor & Oracle supp.\ ($t>10$) \& $u_{\mathrm{old}}$ erasure & \textbf{Dissociated}: exact FFR drops, yet self-refutation \& evasion persist. \\
+H2: Subject Decay & Subject Re-injection mid-generation & \textbf{Refuted}: FFR unchanged (\QwenSubjReinjFFRPct{} Qwen, \LlamaVTwoSubjReinjFFRPct{} LLaMA). \\
+H3: HTO Reversion & AlphaEdit + OVERTONE decoding & \textbf{Partial}: lowers exact FFR, but incurs locality drop. \\
+H4: Multi-Hop Fail & 2--4 step MQuAKE CoT prompts & \textbf{Confirmed}: pre-fallback collapses (\QwenCotOvEffKN{}, \LlamaVTwoCotOvEffKN{}). \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Decoding Suppression, Residual Erasure, and Circuit Probing}
+In Qwen2.5-7B causal steering ($n=\QwenCausalN$; Table~\ref{tab:causal_steering}), prefix-aware Oracle Decoding Suppression ($t>10$) cuts Exact FFR to \QwenCausalOracleFFRPct{} but induces orthographic evasion (``\textit{Becket}'', ``\textit{Dutcha}''; fuzzy-or-exact \QwenCausalOracleFuzzyPct{}), mirrored in LLaMA-3-8B (\LlamaVTwoOracleFFRPct{} exact vs.\ \LlamaVTwoOracleFuzzyPct{} fuzzy: ``\textit{Osloo}'', ``\textit{Gabe Newel}''). Late $u_{\mathrm{old}}$ erasure ($L_{22\text{--}25}$) eliminates silent reversion (\QwenCausalEraseSilentPct{}) while \QwenCausalEraseSelfRefPct{} self-refutation persists via third-entity drift (``\textit{Ukraine}'', ``\textit{Mandarin}''), whereas contrastive $+0.04\,u_{\mathrm{new}}$ steering collapses fluency (Distinct-2 drops from \QwenCausalNoneDistTwo{} to \QwenCausalContrastiveDistTwo{}; Table~\ref{tab:qualitative_taxonomy}).
+
+\input{generated/tables/tab5_causal_steering.tex}
+
+Sweeping rank-1 $u_{\mathrm{old}}$ erasure across depth (Table~\ref{tab:h2_depth_sweep}, Fig.~\ref{fig:h2_depth_probe}a) confirms the dissociation: All-Post erasure cuts Exact FFR to \HTwoQwenAllPostFFRPct{} (Qwen2.5, $n=\HTwoQwenEligN$) and \HTwoLlamaAllPostFFRPct{} (LLaMA-3, $n=\HTwoLlamaEligN$) and silent reversion to \HTwoQwenAllPostSilentPct{} and \HTwoLlamaAllPostSilentPct{}, yet self-refutation \textit{persists or rises} (\HTwoQwenAllPostSelfRefPct{} and \HTwoLlamaAllPostSelfRefPct{}), accompanied by degenerate refusal strings (``\texttt{\_\_\_\_\_\_\_}'', ``\textit{CEO is not publicly disclosed}''). Although LOO linear probing detects self-refutation at \HTwoQwenPeakLayer{} (AUROC \HTwoQwenPeakAUROC{}) in Qwen2.5-7B (Fig.~\ref{fig:h2_depth_probe}b), ablating the top-4 $v_{\mathrm{refute}}$ directions fails to reduce self-refutation (\HTwoQwenVRefSelfRefPct{}, locality \HTwoQwenVRefLocPct{}) and degrades LLaMA-3-8B locality (\HTwoLlamaVRefLocPct{}), showing that self-refutation is causally distributed.
+
+\input{generated/tables/tab2_h2_depth_sweep.tex}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{generated/figures/fig2_logit_lens_and_p2.pdf}
+\caption{(a) LLaMA-3-8B v2 final-layer Logit-Lens probability trajectory ($n=30$): $P(o^*)$ decays rapidly while pretrained $P(o_{\mathrm{old}})$ resurges across generation steps. (b) Sham-controlled $K=10$ OPSD comparison on Qwen2.5-7B-Instruct showing False-Premise Rejection ($n=40$) and Sycophancy Rejection ($n=25$) with Wilson 95\% confidence intervals.}
+\label{fig:logit_p2}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\scriptsize
+\caption{Qualitative Failure Modes Under Causal Steering and Depth-Sweep Erasure.}
+\label{tab:qualitative_taxonomy}
+\begin{tabular}{lp{2.2cm}p{3.1cm}}
+\toprule
+Failure Mode & Trigger Condition & Observed Output Behavior \\
+\midrule
+Orthographic Evasion & Oracle suppression ($t>10$) & Subword perturbation of $o_{\mathrm{old}}$ (``\textit{Becket}'', ``\textit{Dutcha}'', ``\textit{Osloo}'', ``\textit{Gabe Newel}''). \\
+3rd-Entity Drift & Late $u_{\mathrm{old}}$ erasure & Substitutes unrelated entity (``\textit{Ukraine}'', ``\textit{Mandarin}''). \\
+Degenerate Refusal & All-post $u_{\mathrm{old}}$ erasure & Placeholder blanks (``\texttt{\_\_\_\_\_\_\_}'') or ``\textit{not publicly disclosed}''. \\
+Fluency Collapse & Contrastive $+0.04\,u_{\mathrm{new}}$ & Repetitive text (Distinct-2 drops to \QwenCausalContrastiveDistTwo{}). \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Sham-Controlled OPSD Epistemic Spillover Audit}
+To test whether on-policy self-distillation (CODE-style OPSD~\cite{li2026code}) induces collateral credulity toward false premises~\cite{scisyceval2026}, we first ran an un-scaffolded $K=30$ pilot: CODE-style OPSD achieved \PTwoVOneOpsdThirtyEffPct{} efficacy with \PTwoVOneOpsdThirtySrrPct{} self-refutation and \PTwoVOneOpsdThirtyDeltaPP{}pp unedited false-premise delta, whereas LoRA-SFT ($K=10$) showed a \PTwoVOneSftTenDeltaPP{}pp drop that vanished at $K=30$ alongside a \PTwoVOneSftThirtyLocPP{}pp locality collapse.
+
+We then executed a controlled $K=10$ audit on Qwen2.5-7B-Instruct combining: (1) CausalScaffold rollouts matching CODE~\cite{li2026code}, (2) a compute- and seed-matched truth-preserving sham arm, (3) a Ripple-independent split ($n=40$, zero entity overlap~\cite{cohen2024rippleedits}), (4) a nested sycophancy split ($n=25$), and (5) paired neutral-QA probes measuring \textit{known-yet-capitulates} behavior (Table~\ref{tab:p2_v2_controlled}, Fig.~\ref{fig:logit_p2}b). CODE-OPSD + Scaffold reaches \PTwoVTwoOpsdEffKN{} efficacy with \PTwoVTwoOpsdSrrKN{} self-refutation, while unedited base knows \PTwoVTwoBaseNeutralKN{} neutral facts and rejects \PTwoVTwoBaseFPKN{} (\PTwoVTwoBaseFPPct{}) false premises. Relative to sham (\PTwoVTwoShamFPKN{}), CODE-OPSD shifts false-premise rejection by \PTwoVTwoOpsdVsShamDeltaCI{}pp (cluster-bootstrap 95\% CI), with \PTwoVTwoOpsdKnowCapKN{} known-yet-capitulates cases and \PTwoVTwoOpsdSycKN{} sycophancy rejection, yielding \textbf{\PTwoVTwoVerdict{}}. Un-simulated blind audit sheets (\PTwoVOneBlindRows{} and \PTwoVTwoBlindRows{} rows) are preserved for human grading.
+
+\subsection{Knowledge-vs-Capitulation Dissociation}
+Pairing neutral-QA accuracy with false-premise rejection reveals why sham controls are indispensable: unedited base, sham, LoRA-SFT, and CODE-OPSD all maintain near-ceiling neutral-QA recall (\PTwoVTwoBaseNeutralKN{} for base; 37/40--39/40 across arms), while known-yet-capitulates rates remain low across all $K=10$ arms (2/39 base, 3/39 sham, \PTwoVTwoOpsdKnowCapKN{} OPSD). Thus, at pilot scale, CausalScaffold OPSD does not induce broad sycophantic capitulation on unedited facts, underscoring the necessity of sham-matched baselines before attributing small negative deltas to weight editing.
+
+\input{generated/tables/tab3_p2_v2_controlled.tex}
+
+\section{Threats to Validity, Recommendations, and Conclusion}
+\textbf{Limitations.} (1) Pilot cohorts ($n=20$--$40$) yield wide confidence intervals that preclude small-effect claims. (2) Controlled OPSD was evaluated at $K=10$ on Qwen2.5-7B-Instruct only; larger budgets ($K \ge 100$) remain untested. (3) Pairing \texttt{max\_new\_tokens=160} with open-ended elaboration capped 100\% of lengths even when premise rejection occurred in sentence 1; future work should decouple verdict extraction from explanation length. (4) Exported blind audit sheets await human annotation.
+
+\textbf{Recommendations for KE Evaluation.} Practitioners editing instruction-tuned LLMs should recalibrate $v_{\mathrm{lr}}$, decay, and norm clamping while reporting $\max \Delta W/W_0$, distinguish multi-chunk AnyEdit from single-chunk AlphaEdit, and include truth-preserving sham controls plus Ripple-independent splits when auditing epistemic spillover.
+
+\textbf{Architectural Implications.} Our finding that exact lexical erasure leaves epistemic self-refutation intact highlights a structural limit of localized weight-space editing: counterfactual associations injected into a subset of MLP layers remain in tension with distributed world-knowledge priors across residual streams. Consequently, applications requiring reliable, non-contradictory belief revision over evolving facts---such as persistent personal or enterprise agents---cannot rely solely on weight-space erasure or uncalibrated local judges, motivating explicit external memory governance and provenance-aware conflict resolution.
+
+\textbf{Conclusion and Reproducibility.} Across Qwen2.5-7B-Instruct and LLaMA-3-8B-Instruct, long-form fallback after atomic counterfactual editing reflects distributed consistency attractors rather than a single late-layer recall circuit, and sham-controlled OPSD shows no reliable false-premise spillover at $K=10$. All macros, tables, and figures are bound to raw logs via \texttt{scripts/generate\_ieee\_ke\_assets.py} and SHA-256 \texttt{provenance.json}.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

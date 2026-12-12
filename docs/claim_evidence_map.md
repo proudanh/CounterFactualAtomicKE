@@ -1,5 +1,14 @@
 # P1 Claim-to-Evidence Map (Living LaTeX Authoritative Contract — G0-v2)
 
+## 0. Branch Status: FROZEN (2026-12-12) — 6-Page IEEE Scopus Package (`KE-Audit`)
+
+- **Counterfactual Atomic KE Branch Status:** **FROZEN** (no further GPU runs planned for counterfactual atomic KE).
+- **Compiled 6-Page IEEE Manuscript:** `paper/ieee_scopus/main.pdf` (exact 6 pages, compiled from `paper/ieee_scopus/main.tex` + `paper/ieee_scopus/references.bib`).
+- **Automated Generator & Provenance:** `scripts/generate_ieee_ke_assets.py` -> `paper/ieee_scopus/generated/{metrics.tex, tables/tab{1..5}_*.tex, figures/fig{1,2}_*.pdf, provenance.json}` (SHA-256 verified by `tests/test_generate_ieee_ke_assets.py`).
+- **Blind Audit Sheets Preserved (Un-graded):** `runs/p2_kill_test_qwen25/blind_audit_v1_flips.jsonl` (80 rows) and `runs/p2_v2_k10_qwen25/blind_audit_v2_flips.jsonl` (24 rows).
+
+---
+
 Every numeric claim, table cell, and figure in `paper/main.tex` is auto-generated from raw JSONL logs via `src/eval/generate_paper_assets.py` into `paper/generated/`. Zero numbers may be hardcoded in `paper/main.tex`.
 
 ## 1. Sprint Dataset, `K_Conf`, & Prompt Spec Context (`g0-v2`)

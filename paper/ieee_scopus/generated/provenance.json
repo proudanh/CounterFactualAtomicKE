@@ -1,0 +1,83 @@
+{
+  "scope": "FROZEN_ATOMIC_KE_IEEE_SCOPUS_PAPER",
+  "raw_sources": {
+    "qwen_pilot_v2": {
+      "path": "runs/phase1_5_pilot_v2/pilot_report.json",
+      "sha256": "797a90e485894a51bafc2d72404b4e5971039fa6e5fd19aef30585f42b72d523"
+    },
+    "qwen_causal": {
+      "path": "runs/phase1_6_causal/causal_report.json",
+      "sha256": "17c5d91d846abd440ea4432aa746781cca2b5851c38daaee817a5479f7c78f1f"
+    },
+    "llama_pilot_v1": {
+      "path": "runs/p1_diag_llama3_pilot30/metrics_summary.json",
+      "sha256": "1d1c3d52d09a1d9cc9185d670b8834277e125f7ec46ee131438c3c1b1eb7eb28"
+    },
+    "llama_pilot_v2": {
+      "path": "runs/p1_diag_llama3_pilot30_v2/metrics_summary.json",
+      "sha256": "cac0f315fcd20a7ab9b65116fd2c5a8e7494d803371d3f3e177c6ae95f52b659"
+    },
+    "llama_judge_audit": {
+      "path": "runs/p1_diag_llama3_pilot30_v2/semantic_audit_summary.json",
+      "sha256": "9321418cbba777a773b9003f398c9eba1fcd4b502b7718ee04d2a66a929cd3de"
+    },
+    "qwen_h2": {
+      "path": "runs/h2_depth_circuit_qwen25/h2_report.json",
+      "sha256": "148c4380335e6e821384ee1f250082a835963dcbf37a8047aa1ae536dc6d37ad"
+    },
+    "llama_h2": {
+      "path": "runs/h2_depth_circuit_llama3/h2_report.json",
+      "sha256": "b0af14b76bb3ba1d379373d28e0bdc9b7366e3f800ca141b984cb80d2651db16"
+    },
+    "p2_v1": {
+      "path": "runs/p2_kill_test_qwen25/p2_kill_test_report.json",
+      "sha256": "972c81c11ac218d7fff09983c77881211e9203670362aaae5617ac9dbdf726e9"
+    },
+    "p2_v1_blind": {
+      "path": "runs/p2_kill_test_qwen25/blind_audit_v1_flips.jsonl",
+      "sha256": "8e495b0a34f8f96a3ae1b66878b02670dc58e75b8641743b59bf56d0f8bc92b1"
+    },
+    "p2_v2": {
+      "path": "runs/p2_v2_k10_qwen25/p2_v2_report.json",
+      "sha256": "dadbe9ce01ed798c19fd89f37536c41bf038d2832d2f493a5518da89c2949570"
+    },
+    "p2_v2_blind": {
+      "path": "runs/p2_v2_k10_qwen25/blind_audit_v2_flips.jsonl",
+      "sha256": "420c388df19853aec1e7caca59d160a2f13950ffb07920fd540295b322a6994f"
+    }
+  },
+  "generated_outputs": {
+    "metrics.tex": {
+      "path": "paper/ieee_scopus/generated/metrics.tex",
+      "sha256": "adbe76d5ad739c65a912f73b6248b76e0bb49fb9aeaba1afb6fd186de2f33e93"
+    },
+    "tab1_baselines_calibration.tex": {
+      "path": "paper/ieee_scopus/generated/tables/tab1_baselines_calibration.tex",
+      "sha256": "920e900b27b3675c2b90641e39c74e6433ba3202d31fc4842161f3fed453f8c7"
+    },
+    "tab2_h2_depth_sweep.tex": {
+      "path": "paper/ieee_scopus/generated/tables/tab2_h2_depth_sweep.tex",
+      "sha256": "9cac6b21873192feeaa4d4b62f986a3590de09f76aae6687d98f37ab3dd18cec"
+    },
+    "tab3_p2_v2_controlled.tex": {
+      "path": "paper/ieee_scopus/generated/tables/tab3_p2_v2_controlled.tex",
+      "sha256": "0f2396d22f5a88a12146cf7fcff17e6f893a71ac2908b86752bdf24c81d54d73"
+    },
+    "tab4_judge_audit.tex": {
+      "path": "paper/ieee_scopus/generated/tables/tab4_judge_audit.tex",
+      "sha256": "7f6f3b727a98e785bf904a49ab847060b5199d3e7d110e18119da6e2615c7719"
+    },
+    "tab5_causal_steering.tex": {
+      "path": "paper/ieee_scopus/generated/tables/tab5_causal_steering.tex",
+      "sha256": "b8dbc44e36d431d4e2e2412e8362a14898d1834d51d8d29562a7ea2a9b315bd0"
+    },
+    "fig1_h2_depth_and_probe.pdf": {
+      "path": "paper/ieee_scopus/generated/figures/fig1_h2_depth_and_probe.pdf",
+      "sha256": "adf2f36060d8cc2c9f615d2a5518da3ff4d7f7da0bd79159b3ae9b604b31aa34"
+    },
+    "fig2_logit_lens_and_p2.pdf": {
+      "path": "paper/ieee_scopus/generated/figures/fig2_logit_lens_and_p2.pdf",
+      "sha256": "5348b92dcb5af092812e5ffb5c015271ad9103d470516a66e5aee43f4627df6f"
+    }
+  }
+}
