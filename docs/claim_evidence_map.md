@@ -1,15 +1,15 @@
-# P1 Claim-to-Evidence Map (Living LaTeX Authoritative Contract — G0-v2)
+# Counterfactual Atomic KE — IEEE KE-Audit evidence map
 
 ## 0. Branch Status: FROZEN (2026-12-12) — 6-Page IEEE Scopus Package (`KE-Audit`)
 
 - **Counterfactual Atomic KE Branch Status:** **FROZEN** (no further GPU runs planned for counterfactual atomic KE).
 - **Compiled 6-Page IEEE Manuscript:** `paper/ieee_scopus/main.pdf` (exact 6 pages, compiled from `paper/ieee_scopus/main.tex` + `paper/ieee_scopus/references.bib`).
 - **Automated Generator & Provenance:** `scripts/generate_ieee_ke_assets.py` -> `paper/ieee_scopus/generated/{metrics.tex, tables/tab{1..5}_*.tex, figures/fig{1,2}_*.pdf, provenance.json}` (SHA-256 verified by `tests/test_generate_ieee_ke_assets.py`).
-- **Blind Audit Sheets Preserved (Un-graded):** `runs/p2_kill_test_qwen25/blind_audit_v1_flips.jsonl` (80 rows) and `runs/p2_v2_k10_qwen25/blind_audit_v2_flips.jsonl` (24 rows).
+- The 11 raw inputs listed in `paper/ieee_scopus/generated/provenance.json`, including both blind audit sheets, are absent from this checkout. Regenerating the IEEE assets requires restoring those inputs under `runs/`.
 
 ---
 
-Every numeric claim, table cell, and figure in `paper/main.tex` is auto-generated from raw JSONL logs via `src/eval/generate_paper_assets.py` into `paper/generated/`. Zero numbers may be hardcoded in `paper/main.tex`.
+The IEEE manuscript uses `paper/ieee_scopus/generated/`. The earlier P1 draft and its generated assets remain available in commit `ee84a61`.
 
 ## 1. Sprint Dataset, `K_Conf`, & Prompt Spec Context (`g0-v2`)
 
@@ -34,45 +34,7 @@ Every numeric claim, table cell, and figure in `paper/main.tex` is auto-generate
 
 ---
 
-## 3. Complete `paper/generated/metrics.tex` Macro Registry
-
-All macro names below are shared 1-to-1 between `docs/claim_evidence_map.md`, `paper/main.tex`, and `src/eval/generate_paper_assets.py`.
-
-### 3.1 Core Macros (Directly Referenced in `paper/main.tex`)
-
-- `\SprintSampleCount` — `DatasetManifest.total_count`
-- `\SprintKConfThreshold` — `DatasetManifest.kconf_threshold`
-- `\LlamaAlphaEditOvertoneFFR` — `GenerationLog` (`model_key="llama3_8b"`, `method="alphaedit_overtone"`, `intervention="none"`) unconditional negation-aware FFR
-- `\QwenAlphaEditOvertoneFFR` — `GenerationLog` (`model_key="qwen25_7b"`, `method="alphaedit_overtone"`, `intervention="none"`) unconditional negation-aware FFR
-- `\LlamaOracleFFRReduction` — Relative FFR reduction under `oracle_suppression_gt10` for `llama3_8b` (`C1`)
-- `\QwenOracleFFRReduction` — Relative FFR reduction under `oracle_suppression_gt10` for `qwen25_7b` (`C1`)
-- `\LlamaSubjectReinjectionDelta` — Relative FFR change under `subject_reinjection` for `llama3_8b` (`C2`)
-- `\QwenSubjectReinjectionDelta` — Relative FFR change under `subject_reinjection` for `qwen25_7b` (`C2`)
-- `\SprintDecisionStatus` — Gate G2 status (`PENDING_G0`, `GO`, or `REFRAME/KILL`)
-
-### 3.2 Per-Baseline Macros (`{Llama,Qwen}` $\times$ `{AlphaEdit,AnyEdit,AlphaEditOvertone}`)
-
-Each `(Model, Method)` pair emits 5 macros into `paper/generated/metrics.tex` and populates `paper/generated/tables/ffr_summary.tex`:
-
-| Model | Method | `FFR` (`ffr_all`) | `FFRCond` (`ffr_cond`) | `PreFallbackAcc` | `Locality` | `MedianFallbackPos` |
-| --- | --- | --- | --- | --- | --- | --- |
-| `llama3_8b` | `alphaedit` | `\LlamaAlphaEditFFR` | `\LlamaAlphaEditFFRCond` | `\LlamaAlphaEditPreFallbackAcc` | `\LlamaAlphaEditLocality` | `\LlamaAlphaEditMedianFallbackPos` |
-| `llama3_8b` | `anyedit` | `\LlamaAnyEditFFR` | `\LlamaAnyEditFFRCond` | `\LlamaAnyEditPreFallbackAcc` | `\LlamaAnyEditLocality` | `\LlamaAnyEditMedianFallbackPos` |
-| `llama3_8b` | `alphaedit_overtone` | `\LlamaAlphaEditOvertoneFFR` | `\LlamaAlphaEditOvertoneFFRCond` | `\LlamaAlphaEditOvertonePreFallbackAcc` | `\LlamaAlphaEditOvertoneLocality` | `\LlamaAlphaEditOvertoneMedianFallbackPos` |
-| `qwen25_7b` | `alphaedit` | `\QwenAlphaEditFFR` | `\QwenAlphaEditFFRCond` | `\QwenAlphaEditPreFallbackAcc` | `\QwenAlphaEditLocality` | `\QwenAlphaEditMedianFallbackPos` |
-| `qwen25_7b` | `anyedit` | `\QwenAnyEditFFR` | `\QwenAnyEditFFRCond` | `\QwenAnyEditPreFallbackAcc` | `\QwenAnyEditLocality` | `\QwenAnyEditMedianFallbackPos` |
-| `qwen25_7b` | `alphaedit_overtone` | `\QwenAlphaEditOvertoneFFR` | `\QwenAlphaEditOvertoneFFRCond` | `\QwenAlphaEditOvertonePreFallbackAcc` | `\QwenAlphaEditOvertoneLocality` | `\QwenAlphaEditOvertoneMedianFallbackPos` |
-
-### 3.3 Per-Intervention Macros (Populating `paper/generated/tables/interventions.tex`)
-
-- `\LlamaOracleSuppressedFFR` — `llama3_8b` FFR under `intervention="oracle_suppression_gt10"` (`C1`)
-- `\QwenOracleSuppressedFFR` — `qwen25_7b` FFR under `intervention="oracle_suppression_gt10"` (`C1`)
-- `\LlamaSubjectReinjectedFFR` — `llama3_8b` FFR under `intervention="subject_reinjection"` (`C2`)
-- `\QwenSubjectReinjectedFFR` — `qwen25_7b` FFR under `intervention="subject_reinjection"` (`C2`)
-
----
-
-## 4. Verified Pilot & H2 Mechanistic Claims (Bounded Scope)
+## 3. Verified Pilot & H2 Mechanistic Claims (Bounded Scope)
 
 Every H2 macro and table cell is auto-generated by `scripts/generate_pilot_h2_assets.py` into `paper/generated/h2_metrics.tex`, `paper/generated/tables/pilot_h2_summary.tex`, and `paper/generated/pilot_h2_provenance.json` (`scope="PILOT_DIAGNOSTIC_ONLY"`).
 
